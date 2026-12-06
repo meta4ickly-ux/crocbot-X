@@ -11,7 +11,8 @@
         "disk",
         "open_ports",
         "failed_auth_attempts",
-        "env_permissions"
+        "env_permissions",
+        "kernel_version"
     ],
     "compose_service": "worker-security-auditor",
     "deployed": false,

@@ -451,7 +451,10 @@ not deployed yet).
   configured), `worker_time_auditor` (not paused, last run not
   failed), `disk` (warn 80% / fail 90%), `open_ports` (only
   22/80/443), `failed_auth_attempts` (401 lines in the Caddy log,
-  warn >25 / fail >100), `env_permissions` (.env must be 600).
+  warn >25 / fail >100), `env_permissions` (.env must be 600),
+  `kernel_version` (running kernel at/above the fixed version for
+  its series — Fragnesia CVE-2026-46300 and the Sept 2026 local-root
+  bugs; unknown series warn, unreadable version skips).
 - Each run writes one timestamped line per check to
   `data/memory/security-auditor.md`, saves the full result to
   `data/security-audit-latest.json`, logs a structured event, and

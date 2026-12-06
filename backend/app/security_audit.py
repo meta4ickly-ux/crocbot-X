@@ -23,6 +23,21 @@ Checks (all read-only):
 - ``failed_auth_attempts`` — count of 401 lines in the Caddy log
   file, when one is configured; warn >25, fail >100.
 - ``env_permissions`` — the server .env file must be mode 600.
+- ``kernel_version`` — the running kernel is at/above the fixed
+  version for its series (Fragnesia CVE-2026-46300 and the Sept 2026
+  local-root bugs); an unknown series warns, an unreadable version
+  skips. Read-only: uname only, never a patch, reboot, or install.
+
+CVE tagging (Dec 6, 2026): a WARN/FAIL finding can carry ``cve_ids`` —
+the known CVEs in the same failure class as the finding, so the
+founder sees *which* named vulnerability the open door belongs to.
+A tag is context, NOT a diagnosis: the auditor cannot tell whether
+a CVE is present, and it never claims one is — it only says this
+finding opens the same door the CVE walks through. Every entry in
+``CVE_REFERENCE`` was verified against a public record (vendor
+advisory, cve.org, or a distro security notice); anything that
+could not be verified was left out. A finding with no match gets
+an empty list — a CVE is never invented.
 
 Every check also runs in-process here with no network when the
 caller injects stub dependencies — that is how the tests drive it.
@@ -62,6 +77,280 @@ FAILED_AUTH_FAIL = 100
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LATEST_FILE = "security-audit-latest.json"
+
+
+@dataclass(frozen=True)
+class CveEntry:
+    """One verified CVE tied to a check failure class.
+
+    cve_id: the CVE identifier, verified against a public record.
+    title: one-line description of the vulnerability.
+    check: the audit check this CVE is relevant to.
+    match: regex searched in the finding detail ("" = any warn/fail
+        of that check). Word boundaries keep port 8000 from matching
+        18000, and so on.
+    why: why this CVE is tagged on this finding — the risk the
+        finding opens, in plain words.
+    source: where the CVE was verified, with the fix version.
+    """
+    cve_id: str
+    title: str
+    check: str
+    match: str
+    why: str
+    source: str
+
+
+# Known-CVE reference, Dec 6, 2026. Small on purpose: only CVEs
+# verified against a public record, and only where an auditor
+# finding genuinely opens the same door. Everything else — a
+# brute-force storm, loose .env permissions, a down database, a
+# full disk — has no CVE to tag, and stays untagged rather than
+# guessed. Deliberately NOT mapped: Postgres (CVE-2025-1094 is a
+# client-side psql issue, not an exposure finding), SQLite, UFW and
+# fail2ban (no auditor check reads them), and CVE-2025-16892
+# (Postgres RCE claim from a single weak source, unverifiable —
+# left out, not recorded as fact).
+#
+# Kernel reference (Dec 6, 2026): the ``kernel_version`` check
+# compares the running kernel against EACH CVE's fixed version for
+# its series, so a kernel fixed for one flaw but open to another is
+# tagged only with the flaws it is actually open to — a fixed CVE
+# is never tagged. A series with no known fixed version, or an
+# Ubuntu build whose fixed package is not in the reference, warns
+# with empty cve_ids: unknown is reported, never invented. Ubuntu
+# kernels carry backported fixes, so their patch number says
+# nothing — they are compared by Ubuntu ABI number against the
+# known fixed package instead. The detail line always names what
+# was verified, so a pass never claims more than the reference
+# covers (e.g. the Sept 2026 fixes are not listed for the 7.0/7.1
+# series, and the check says so).
+CVE_REFERENCE: tuple[CveEntry, ...] = (
+    CveEntry(
+        cve_id="CVE-2025-49844",
+        title="Redis Lua use-after-free may lead to remote code execution (RediShell)",
+        check="open_ports",
+        match=r"\b6379\b",
+        why=("an exposed Redis port is the precondition: default Redis "
+             "runs with no auth, and this flaw lets any authenticated "
+             "user run code as the Redis process"),
+        source=("redis.io security advisory CVE-2025-49844; "
+                "GHSA-4789-qfc9-5f9q; CVSS 10.0; fixed in Redis 8.2.2 / "
+                "8.0.4 / 7.4.6 / 7.2.11"),
+    ),
+    CveEntry(
+        cve_id="CVE-2025-32023",
+        title="Redis HyperLogLog out-of-bounds write may lead to remote code execution",
+        check="open_ports",
+        match=r"\b6379\b",
+        why=("same exposure as CVE-2025-49844: a reachable Redis is "
+             "the door, and this flaw is another way through it"),
+        source=("cve.org CVE-2025-32023; CVSS 7.0-8.8; fixed in Redis "
+                "8.0.3 / 7.4.5 / 7.2.10 / 6.2.19"),
+    ),
+    CveEntry(
+        cve_id="CVE-2024-47874",
+        title="Starlette multipart/form-data denial of service (unbounded buffering)",
+        check="open_ports",
+        match=r"\b8000\b",
+        why=("an exposed uvicorn/FastAPI dev server is directly "
+             "reachable for an unauthenticated multipart DoS, even "
+             "behind a reverse proxy"),
+        source=("GHSA-f96h-pmfr-66vw; CVSS 7.5 (3.1) / 8.7 (4.0); "
+                "fixed in starlette 0.40.0; affects all FastAPI apps "
+                "accepting form requests"),
+    ),
+    CveEntry(
+        cve_id="CVE-2026-27585",
+        title="Caddy file matcher does not sanitize backslashes, bypassing path-based security restrictions",
+        check="caddy_up",
+        match=r"200 without auth",
+        why=("the gate is not enforcing auth on a protected path; "
+             "this is the known Caddy bypass class for path-based "
+             "access controls — same door, not a diagnosis"),
+        source="Ubuntu USN-9260-1 (2026-11-30)",
+    ),
+    CveEntry(
+        cve_id="CVE-2026-27587",
+        title="Caddy HTTP path matcher case-sensitive with percent-escapes, bypassing path-based routing and access controls",
+        check="caddy_up",
+        match=r"200 without auth",
+        why=("same as CVE-2026-27585: the gate is not enforcing auth "
+             "on a protected path"),
+        source="Ubuntu USN-9260-1 (2026-11-30)",
+    ),
+    CveEntry(
+        cve_id="CVE-2026-27588",
+        title="Caddy HTTP host matcher case-sensitive with large host lists, bypassing host-based routing and access controls",
+        check="caddy_up",
+        match=r"200 without auth",
+        why=("same as CVE-2026-27585: the gate is not enforcing auth "
+             "on a protected path"),
+        source="Ubuntu USN-9260-1 (2026-11-30)",
+    ),
+)
+
+
+def cve_ids_for(check: dict) -> list[str]:
+    """CVE IDs related to a WARN/FAIL finding, or [] when none match.
+
+    Context, not a diagnosis: a tag names a verified CVE in the same
+    failure class as the finding. Pass/skip findings never carry
+    tags, and a finding with no matching entry gets an empty list —
+    a CVE is never invented.
+    """
+    if check["status"] not in ("warn", "fail"):
+        return []
+    detail = check["detail"]
+    return [entry.cve_id for entry in CVE_REFERENCE
+            if entry.check == check["name"]
+            and (not entry.match or re.search(entry.match, detail))]
+
+
+# --- Kernel version reference (Dec 6, 2026) -------------------------
+# Fragnesia (CVE-2026-46300): Linux kernel local privilege
+# escalation via IPsec ESP-in-TCP, disclosed May 13, 2026, actively
+# exploited chained with PHP2Shell (CVE-2026-109618/109619), CISA
+# KEV Oct 28, 2026. Fixed upstream in 5.10.257, 5.15.208, 6.1.174,
+# 6.6.141, 6.12.91, 6.18.33, 7.0.10, 7.1.
+# September 2026 local-root bugs — DirtyAH6 (CVE-2026-80844),
+# TUNderflow (CVE-2026-81000), PPPoEject (CVE-2026-68121),
+# DiagSpill (CVE-2026-74469) — fixed in 5.10.270, 5.15.221, 6.1.188,
+# 6.6.157, 6.12.109, 6.18.50, 7.2.4.
+FRAGNESIA_CVE = "CVE-2026-46300"
+FRAGNESIA_FIXED: dict[tuple[int, int], tuple[int, int, int]] = {
+    (5, 10): (5, 10, 257),
+    (5, 15): (5, 15, 208),
+    (6, 1): (6, 1, 174),
+    (6, 6): (6, 6, 141),
+    (6, 12): (6, 12, 91),
+    (6, 18): (6, 18, 33),
+    (7, 0): (7, 0, 10),
+    (7, 1): (7, 1, 0),  # fixed in the 7.1 release itself
+    (7, 2): (7, 2, 0),  # any 7.2 contains the 7.1 fix
+}
+SEPT_CVES = ("CVE-2026-80844", "CVE-2026-81000",
+             "CVE-2026-68121", "CVE-2026-74469")
+SEPT_FIXED: dict[tuple[int, int], tuple[int, int, int]] = {
+    (5, 10): (5, 10, 270),
+    (5, 15): (5, 15, 221),
+    (6, 1): (6, 1, 188),
+    (6, 6): (6, 6, 157),
+    (6, 12): (6, 12, 109),
+    (6, 18): (6, 18, 50),
+    (7, 2): (7, 2, 4),
+}
+# Ubuntu fixed packages, keyed by (major, minor, patch) base:
+# value is (fixed ABI number, full fixed package version).
+# Ubuntu 24.04: linux 6.8.0-124.124; Ubuntu 22.04: 5.15.0-181.191.
+# These packages are cited for the Fragnesia fix.
+UBUNTU_FIXED: dict[tuple[int, int, int], tuple[int, str]] = {
+    (6, 8, 0): (124, "6.8.0-124.124"),
+    (5, 15, 0): (181, "5.15.0-181.191"),
+}
+UBUNTU_FLAVORS = ("generic", "lowlatency", "aws", "azure", "gcp",
+                  "oracle", "raspi", "oem", "hwe", "virtual", "kvm")
+
+
+def _fmt_version(v: tuple[int, int, int]) -> str:
+    return ".".join(str(n) for n in v)
+
+
+def evaluate_kernel_release(release: str | None) -> tuple[str, str, list[str]]:
+    """Judge one kernel release string. Returns (status, detail, cve_ids).
+
+    Read-only and pure — no system calls, no installs, no reboots.
+    cve_ids holds only the CVEs the running kernel is actually
+    below the fix for; unknown series warn with an empty list.
+    """
+    if not release:
+        return ("skip", "kernel release unreadable on this host", [])
+
+    ubuntu = re.match(
+        r"^(\d+)\.(\d+)\.(\d+)-(\d+)-(?:"
+        + "|".join(UBUNTU_FLAVORS) + r")$", release)
+    if ubuntu:
+        base = tuple(int(ubuntu.group(i)) for i in (1, 2, 3))
+        abi = int(ubuntu.group(4))
+        fixed = UBUNTU_FIXED.get(base)
+        if fixed is None:
+            return ("warn",
+                    f"Ubuntu kernel {release} — no known fixed package "
+                    "in the reference, could not verify",
+                    [])
+        fixed_abi, pkg = fixed
+        if abi >= fixed_abi:
+            return ("pass",
+                    f"Ubuntu kernel {release} is at/above the fixed "
+                    f"package linux {pkg} (Fragnesia {FRAGNESIA_CVE})",
+                    [])
+        return ("fail",
+                f"Ubuntu kernel {release} is below the fixed package "
+                f"linux {pkg} — Fragnesia ({FRAGNESIA_CVE}) is not "
+                "fixed in this build",
+                [FRAGNESIA_CVE])
+
+    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", release)
+    if not m:
+        return ("warn",
+                f"could not parse kernel release {release!r} — "
+                "could not verify",
+                [])
+    running = (int(m.group(1)), int(m.group(2)),
+               int(m.group(3)) if m.group(3) is not None else 0)
+    series = running[:2]
+    frag = FRAGNESIA_FIXED.get(series)
+    sept = SEPT_FIXED.get(series)
+    if frag is None and sept is None:
+        return ("warn",
+                f"kernel series {series[0]}.{series[1]} has no known "
+                "fixed version in the reference — could not verify",
+                [])
+    open_items: list[str] = []
+    verified: list[str] = []
+    if frag is not None:
+        if running < frag:
+            open_items.append(
+                f"{FRAGNESIA_CVE} (Fragnesia) fixed in {_fmt_version(frag)}")
+        else:
+            verified.append(
+                f"{FRAGNESIA_CVE} (Fragnesia) fixed in {_fmt_version(frag)}")
+    if sept is not None:
+        if running < sept:
+            open_items.append(
+                "Sept 2026 local-root bugs " + ", ".join(SEPT_CVES) +
+                f" fixed in {_fmt_version(sept)}")
+        else:
+            verified.append(
+                "Sept 2026 local-root bugs fixed in " + _fmt_version(sept))
+    if open_items:
+        cve_ids = ([FRAGNESIA_CVE]
+                   if frag is not None and running < frag else [])
+        if sept is not None and running < sept:
+            cve_ids.extend(SEPT_CVES)
+        return ("fail",
+                f"kernel {release} is below the fixed version(s): "
+                + "; ".join(open_items),
+                cve_ids)
+    detail = (f"kernel {release} is at/above the fixed version(s) for "
+              f"the {series[0]}.{series[1]} series — " + "; ".join(verified))
+    if frag is None or sept is None:
+        missing = ("Sept 2026 local-root fixes" if sept is None
+                   else "Fragnesia fix")
+        detail += (f"; the {missing} are not listed for the "
+                   f"{series[0]}.{series[1]} series, so they are not "
+                   "verified here")
+    return ("pass", detail, [])
+
+
+def _default_kernel_release() -> str | None:
+    """Running kernel release (uname -r), or None when unreadable."""
+    try:
+        import platform
+
+        return platform.uname().release or None
+    except Exception:
+        return None
 
 # Statuses: pass | warn | fail | skip. "skip" means the check could
 # not run here (no public URL, no log file, no .env) — honest, not a
@@ -183,6 +472,7 @@ class AuditDeps:
     http_get: Callable[..., int | None] = _default_http_get
     redis_ping: Callable[[], bool | None] = _default_redis_ping
     listening_ports: Callable[[], list[int] | None] = _listening_ports
+    kernel_release: Callable[[], str | None] = _default_kernel_release
     caddy_log_path: Path | None = field(
         default_factory=lambda: (
             Path(os.environ["CROCBOT_CADDY_LOG_PATH"])
@@ -362,6 +652,21 @@ def run_audit(db: Session | None = None, deps: AuditDeps | None = None) -> dict:
         checks.append(_check("env_permissions", "fail",
                              f".env is mode {mode:03o} — must be 600"))
 
+    # --- Kernel version ---------------------------------------------
+    # Read-only: uname only. Never patches, reboots, or installs.
+    kstatus, kdetail, kcves = evaluate_kernel_release(deps.kernel_release())
+    kernel_check = _check("kernel_version", kstatus, kdetail)
+    kernel_check["cve_ids"] = kcves
+    checks.append(kernel_check)
+
+    # CVE context: every check carries cve_ids (empty when no known
+    # CVE matches the finding — never invented). The kernel check
+    # sets its own cve_ids from its per-CVE version comparison, so
+    # it is left alone here.
+    for check in checks:
+        if "cve_ids" not in check:
+            check["cve_ids"] = cve_ids_for(check)
+
     counts = {s: sum(1 for c in checks if c["status"] == s) for s in STATUSES}
     overall = "fail" if counts["fail"] else "warn" if counts["warn"] else "pass"
     return {
@@ -399,8 +704,11 @@ def log_audit(result: dict, db: Session | None = None) -> dict:
     """
     stamp = result["finished_at"]
     for check in result["checks"]:
+        cve_suffix = ""
+        if check.get("cve_ids"):
+            cve_suffix = " [cve: " + ", ".join(check["cve_ids"]) + "]"
         line = (f"audit {stamp} {check['name']}={check['status']}: "
-                f"{check['detail']}")
+                f"{check['detail']}{cve_suffix}")
         # One line per check, no newlines, no secrets (details never
         # carry credentials — see run_audit).
         line = " ".join(line.splitlines()).strip()
@@ -417,14 +725,19 @@ def log_audit(result: dict, db: Session | None = None) -> dict:
               overall=result["overall"], counts=result["counts"])
     if db is not None:
         for check in result["checks"]:
+            # The alerts table has no CVE column, so the IDs ride in
+            # the message itself — the alert row carries them verbatim.
+            cve_suffix = ""
+            if check.get("cve_ids"):
+                cve_suffix = " [CVE: " + ", ".join(check["cve_ids"]) + "]"
             if check["status"] == "fail":
                 create_alert(db, kind="security_audit", bot_id=BOT_ID,
                              severity="critical",
-                             message=f"Security audit FAIL: {check['name']}: {check['detail']}")
+                             message=f"Security audit FAIL: {check['name']}: {check['detail']}{cve_suffix}")
             elif check["status"] == "warn":
                 create_alert(db, kind="security_audit", bot_id=BOT_ID,
                              severity="warn",
-                             message=f"Security audit WARN: {check['name']}: {check['detail']}")
+                             message=f"Security audit WARN: {check['name']}: {check['detail']}{cve_suffix}")
     return result
 
 
