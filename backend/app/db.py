@@ -186,6 +186,20 @@ class Alert(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
+class RagChunk(Base):
+    """One Private RAG chunk: a heading/paragraph slice of a local
+    doc, cited by source file + section + first line number. Local
+    only — the seed docs are the repo's own public docs (see
+    app/rag.py); no embeddings, no external calls, $0."""
+    __tablename__ = "rag_chunks"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String(256), nullable=False)
+    section: Mapped[str] = mapped_column(String(256), default="")
+    line_start: Mapped[int] = mapped_column(Integer, default=1)
+    text: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
 def make_engine(database_url: str | None = None):
     url = database_url or settings.database_url
     if url.startswith("sqlite"):
@@ -348,6 +362,33 @@ SEED_BOTS: list[dict] = [
         "tools": ["read_file"],
         "approval_required": True,
         "schedule_mode": "on_demand",
+    },
+    {
+        "id": "security-auditor",
+        "name": "Security Auditor",
+        "description": (
+            "Hourly security audit, log-only. Checks Caddy, auth, the API, "
+            "database, Redis, disk, open ports, failed logins and .env "
+            "permissions, and logs one line per check. It never fixes, "
+            "restarts, or remediates anything — a WARN or FAIL only "
+            "creates an alert record for the founder to review."
+        ),
+        "model": "grok-4.3",
+        "system_prompt": (
+            "You are Security Auditor. Run the hourly security audit: "
+            "check, log, never fix. One timestamped line per check, "
+            "PASS / WARN / FAIL. A WARN or FAIL creates an alert record "
+            "only — never auto-remediate, never restart anything, never "
+            "message anyone, never interrupt the founder."
+        ),
+        "tools": ["read_file"],
+        "approval_required": False,
+        "hidden": False,
+        "schedule_mode": "hourly_background+on_demand",
+        "schedule_cron": "0 * * * *",
+        "asks_permission": False,
+        "interrupts_user": False,
+        "messages_others": False,
     },
     {
         "id": "llamaxia-judge",

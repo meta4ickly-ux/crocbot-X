@@ -43,13 +43,17 @@ python3 -m crocbot_x --dry-run
 - `backend/` — FastAPI service (see `docs/BACKEND.md`)
   - `app/main.py` — app, `/health`, `/ready`, serves the UI at `/ui/`
   - `app/agent/` — engines (muse/codex/pi/pocketpal/stub/xai), loop, durable runs, guardrails, tools, pay guard, per-bot worker
-  - `app/routers/` — chat (SSE), bots, handoffs, approvals, media, metrics
-  - `tests/` — 59 backend pytest tests + 1 smoke test
+  - `app/local_model.py` — local-model client (PocketPal/Qwen on the Razr, dry-run, no network) + fit-check before loading
+  - `app/rag.py` — Private RAG v1: local docs, keyword retrieval, cited (83 chunks, $0, no cloud)
+  - `app/security_audit.py` — Security Auditor bot: hourly read-only checks, log-only, never fixes
+  - `app/routers/` — chat (SSE), bots, handoffs, approvals, media, metrics, rag, security-audit
+  - `routines/` — per-bot routine definitions (Machinist heartbeat, Security Auditor)
+  - `tests/` — 102 pytest tests (backend suite + smoke test)
 - `web/index.html` — working chat UI (no build step): sidebar roster,
   SSE chat, approvals panel, metrics, handoffs. Open at `/ui/`.
 - `src/crocbot_x/` — original scaffold core
 - `CREW.md` — one pilot, logged, revocable, creators paid first
-- `docs/` — `BACKEND.md` (architecture), `ROADMAP.md`
+- `docs/` — `BACKEND.md` (architecture), `ROADMAP.md`, `MACHINIST-ANATOMY.md`
 - `docker-compose.yml` — Caddy + api + per-bot workers + Postgres + Redis (VPS)
 - `Caddyfile`, `deploy/crocbot-x.service` — VPS deploy files
 - `examples/` — (planned)

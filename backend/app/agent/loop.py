@@ -25,6 +25,20 @@ from . import durable, guardrails
 from .engines import EngineAdapter, get_engine
 from .payguard import assert_pay_disabled
 from .tools import TOOLS, execute_tool
+from .. import rag as rag_module
+
+# Phrases that mean "answer from our own docs" — RAG auto-triggers
+# on these even without the explicit use_rag flag.
+DOC_QUESTION_MARKERS = (
+    "in the docs", "according to", "in the readme", "what does the readme",
+    "in the backend doc", "in the roadmap", "what does crocbot",
+    "local docs", "our docs", "rag",
+)
+
+
+def looks_like_doc_question(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in DOC_QUESTION_MARKERS)
 
 SPAM_MARKERS = ("free money", "click here to win", "double your crypto", "send 1 get 2")
 
@@ -65,6 +79,7 @@ async def _run_turn_inner(
     model: str = "grok-4.7",
     user_id: str = "founder",
     workdir: str | None = None,
+    use_rag: bool = False,
 ) -> AsyncIterator[dict]:
     """One watch->judge->log->rest turn (see run_turn for the wrapper)."""
     assert_pay_disabled()  # hard guard, every turn
@@ -126,6 +141,43 @@ async def _run_turn_inner(
                      usage={"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0},
                      engine=engine.name, model=model)
         return
+
+    # --- private RAG: local docs as context, when asked -------------
+    # Explicit flag, or a doc question in the message. Retrieval never
+    # fails a turn: no match means an honest "no match", never an
+    # invented answer. The stub engine ignores the system prompt, so
+    # with the stub the citations are the visible RAG output; a real
+    # engine (xai / pocketpal) gets the passages in its system prompt.
+    if use_rag or looks_like_doc_question(user_text):
+        context, citations = rag_module.retrieve_context(user_text, db=db)
+        if citations:
+            system_prompt = (
+                system_prompt
+                + "\n\n[Retrieved from local docs — answer only from these "
+                "passages, and cite each claim by source file. If the "
+                "passages do not answer the question, say so honestly "
+                "instead of inventing an answer.]\n"
+                + context
+            )
+            for citation in citations:
+                yield _event(
+                    "citation",
+                    source=citation["source"],
+                    title=f"{citation['source']} · {citation['section']} (line {citation['line_start']})",
+                    url=citation["source"],
+                )
+        else:
+            system_prompt = (
+                system_prompt
+                + "\n\n[Private RAG: no local documents matched this "
+                "question. Say so honestly instead of inventing an answer.]"
+            )
+            yield _event(
+                "citation",
+                source="",
+                title="no matching local documents",
+                detail="No local documents matched this question.",
+            )
 
     # --- engine: stream the answer ------------------------------------
     history = [
@@ -238,6 +290,7 @@ async def run_turn(
     engine_name: str | None = None,
     model: str = "grok-4.7",
     user_id: str = "founder",
+    use_rag: bool = False,
 ) -> AsyncIterator[dict]:
     """Run one watch->judge->log->rest turn, yielding SSE events.
 
@@ -252,7 +305,7 @@ async def run_turn(
             db, conversation=conversation, bot_id=bot_id, bot_name=bot_name,
             system_prompt=system_prompt, user_text=user_text,
             engine_name=engine_name, model=model, user_id=user_id,
-            workdir=scratch,
+            workdir=scratch, use_rag=use_rag,
         ):
             yield event
     finally:

@@ -78,6 +78,9 @@
         </select>
       </label>
       <label>Model <input id="model" type="text" value="grok-4.7" size="18"></label>
+      <label title="Answer from the local docs (Private RAG, $0, no cloud)">
+        <input id="use-rag" type="checkbox" style="width:auto"> Local docs (RAG)
+      </label>
       <button class="ghost" id="new-chat" type="button">New chat</button>
       <span id="bot-label" style="color:var(--muted)"></span>
     </div>
@@ -110,6 +113,16 @@
       </div>
       <small>One file per bot: <code>data/memory/&lt;bot&gt;.md</code>. The DB stays the searchable store; this file is the portable one.</small>
     </div>
+    <h2>Local docs — Private RAG</h2>
+    <div class="card">
+      <input id="rag-q" type="text" placeholder="Search the local docs…" style="width:100%" />
+      <div class="row">
+        <button id="rag-search" type="button">Search</button>
+        <button id="rag-ingest" class="ghost" type="button">Re-index</button>
+      </div>
+      <div id="rag-results" style="margin-top:8px"></div>
+      <small>Repo docs only (README, CREW, BACKEND, ROADMAP), $0, nothing leaves this machine. No match means no answer, not an invented one.</small>
+    </div>
     <h2>Health</h2>
     <div id="health"><p style="color:var(--muted)">Loading…</p></div>
     <h2>About this UI</h2>
@@ -119,7 +132,9 @@
       <code>POST /api/v1/chat</code> · Approvals:
       <code>GET /api/v1/approvals</code> · Handoffs:
       <code>POST /api/v1/handoffs</code> · Memory:
-      <code>GET /api/v1/bots/{id}/memory</code> · Health: <code>GET /metrics</code>.
+      <code>GET /api/v1/bots/{id}/memory</code> · RAG:
+      <code>POST /api/v1/rag/ingest</code> ·
+      <code>GET /api/v1/rag/search?q=…</code> · Health: <code>GET /metrics</code>.
       Destructive actions pause for founder approval and fail closed.
     </small></div>
   </aside>
@@ -249,7 +264,8 @@
     var bubble = addMsg("assistant", "");
     var engine = document.getElementById("engine").value;
     var model = document.getElementById("model").value || "grok-4.7";
-    var body = {message: message, engine: engine, model: model};
+    var body = {message: message, engine: engine, model: model,
+      use_rag: document.getElementById("use-rag").checked};
     if (selectedBot) body.bot_id = selectedBot.id;
     if (conversationId) body.conversation_id = conversationId;
     var r = await fetch(api + "/api/v1/chat", {method: "POST",
@@ -328,6 +344,30 @@
   document.getElementById("new-chat").addEventListener("click", function(){
     conversationId = null; logEl.innerHTML = "";
     addMsg("sys", "New chat started" + (selectedBot ? " with " + selectedBot.name : "") + ".");
+  });
+
+  document.getElementById("rag-search").addEventListener("click", async function(){
+    var q = document.getElementById("rag-q").value.trim();
+    var box = document.getElementById("rag-results");
+    if (!q){ box.textContent = "Type a search first."; return; }
+    try {
+      var res = await jget("/api/v1/rag/search?q=" + encodeURIComponent(q));
+      box.innerHTML = "";
+      if (!res.results.length){ box.appendChild(el("small", null, "No local documents matched — nothing invented.")); return; }
+      res.results.forEach(function(r){
+        var c = el("div", "card");
+        c.appendChild(el("small", null, r.source + " · " + r.section + " (line " + r.line_start + ") · score " + r.score));
+        c.appendChild(el("div", null, (r.text || "").slice(0, 300)));
+        box.appendChild(c);
+      });
+    } catch(e){ box.textContent = "Search failed: " + e.message + " — try Re-index first."; }
+  });
+  document.getElementById("rag-ingest").addEventListener("click", async function(){
+    var box = document.getElementById("rag-results");
+    var r = await fetch(api + "/api/v1/rag/ingest", {method: "POST"});
+    if (!r.ok){ box.textContent = "Re-index failed: HTTP " + r.status; return; }
+    var res = await r.json();
+    box.textContent = "Indexed " + res.chunks + " chunks from " + res.files.join(", ") + ".";
   });
 
   (async function init(){

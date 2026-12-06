@@ -30,6 +30,9 @@ class ChatRequest(BaseModel):
     engine: str | None = None
     model: str = "grok-4.7"
     user_id: str = "founder"
+    # Private RAG: answer from the local docs (see app/rag.py). Also
+    # auto-triggers on doc-question phrases in the message.
+    use_rag: bool = False
 
 
 class MessageCreate(BaseModel):
@@ -114,6 +117,7 @@ async def chat(req: ChatRequest, db: Session = Depends(get_db)):
             db, conversation=conversation, bot_id=req.bot_id, bot_name=bot_name,
             system_prompt=system_prompt, user_text=req.message,
             engine_name=req.engine, model=req.model, user_id=req.user_id,
+            use_rag=req.use_rag,
         ):
             yield _sse(event)
 

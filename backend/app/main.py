@@ -24,7 +24,7 @@ from .agent.engines import engine_status
 from .config import settings
 from .db import SessionLocal, init_db, seed_bots
 from .observability import get_logger, log_event
-from .routers import approvals, bots, chat, handoffs, media, metrics
+from .routers import approvals, bots, chat, handoffs, media, metrics, rag, security_audit
 from .security import RateLimiter
 
 limiter = RateLimiter(settings.rate_limit_per_min)
@@ -51,11 +51,13 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
 )
 app.include_router(chat.router)
+app.include_router(security_audit.router)
 app.include_router(bots.router)
 app.include_router(handoffs.router)
 app.include_router(approvals.router)
 app.include_router(media.router)
 app.include_router(metrics.router)
+app.include_router(rag.router)
 
 # Working chat UI (web/index.html, no build step). Served same-origin at
 # /ui/ so the page can call /api/v1/* without CORS or a separate host.

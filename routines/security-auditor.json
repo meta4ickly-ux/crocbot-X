@@ -1,0 +1,24 @@
+{
+    "alert_policy": "WARN creates a warn alert, FAIL creates a critical alert. Never auto-remediate, never restart anything, never message anyone. The founder reviews data/memory/security-auditor.md and the alerts list.",
+    "bot_id": "security-auditor",
+    "checks": [
+        "caddy_up",
+        "caddy_auth",
+        "api_health",
+        "database",
+        "redis",
+        "worker_time_auditor",
+        "disk",
+        "open_ports",
+        "failed_auth_attempts",
+        "env_permissions"
+    ],
+    "compose_service": "worker-security-auditor",
+    "deployed": false,
+    "interval_seconds": 3600,
+    "mode": "hourly_background+on_demand",
+    "name": "Security Auditor \u2014 hourly routine",
+    "notes": "The audit is read-only and local. On the VPS the Caddy checks need CROCBOT_DOMAIN (or CROCBOT_PUBLIC_URL) and, for the authenticated check, CROCBOT_AUTH_PASSWORD set on the server. The failed-auth check needs CROCBOT_CADDY_LOG_PATH pointing at a Caddy log file. None of these are set locally, so those checks skip honestly in dev.",
+    "schedule_cron": "0 * * * *",
+    "worker_command": "python -m app.agent.worker --bot security-auditor --interval-s 3600"
+}

@@ -4,9 +4,11 @@
 > the project, package, docs, and repo slug together before wrapping
 > up / publishing, to avoid trademark / copyright conflicts.
 
-Status: v0.3 backend built and tested locally (59 backend pytest
+Status: v0.3 backend built and tested locally (88 backend pytest
 tests + 1 smoke test pass, live smoke test passed). Working chat UI
-built (`web/index.html`, served at `/ui/`). No VPS deploy, no real API
+built (`web/index.html`, served at `/ui/`). Private RAG v1 built
+(local docs, keyword retrieval, cited). Security Auditor built
+(hourly, read-only, log-only). No VPS deploy, no real API
 key wired — see "What is still missing".
 
 ## 0. Founder architecture priorities — read first
@@ -168,6 +170,10 @@ metrics, handoffs (§9). The blueprint file itself is untouched.
 | `GET /api/v1/bots/{id}/memory` | Plain-file memory for a bot |
 | `POST /api/v1/bots/{id}/memory` | Append a rule / preference / note |
 | `POST /api/v1/bots/{id}/memory/export` | Rewrite the file from profile + notes |
+| `POST /api/v1/rag/ingest` | Re-index the local seed docs (Private RAG) |
+| `GET /api/v1/rag/search?q=...` | Search the local docs, cited chunks |
+| `GET /api/v1/bots/security-auditor/audit` | Run one hourly-style security audit now (read-only) |
+| `GET /api/v1/bots/security-auditor/audit/latest` | Last audit result (404 when none has run) |
 | `GET /ui/` | Working chat UI (`web/index.html`) |
 | `GET /api/v1/approvals` | List (pending/approved/denied/expired) |
 | `POST /api/v1/approvals/{id}/approve` | Founder-only |
@@ -180,7 +186,9 @@ metrics, handoffs (§9). The blueprint file itself is untouched.
 | `POST /api/v1/alerts/{id}/acknowledge` | Acknowledge an alert |
 
 Chat request: `{message, conversation_id?, bot_id?, engine?, model?,
-user_id?}`. Model is validated against the registry (§6) for
+user_id?, use_rag?}`. `use_rag: true` answers from the local docs
+(§6.3); doc-question phrases ("according to the docs", "in the
+readme", "local docs", …) auto-trigger it. Model is validated against the registry (§6) for
 xAI-backed engines only — retired slugs return 400, unknown slugs
 return 400. Other engines use their own models (PocketPal: a local
 GGUF id). Daily budget ($5 default,
@@ -396,6 +404,74 @@ gets a plain file at `data/memory/<bot-id>.md` (`backend/app/memory.py`):
 - The UI has a Memory panel per selected bot. Files live in `data/`,
   which is gitignored — runtime memory is never committed.
 
+## 6.3 Private RAG — local docs, no cloud (v1, built Nov 15, 2026)
+
+File: `backend/app/rag.py`, router `backend/app/routers/rag.py`.
+
+- Seed docs are the repo's own public docs only: `README.md`,
+  `CREW.md`, `docs/BACKEND.md`, `docs/ROADMAP.md` — 83 chunks on
+  first ingest. No private files, no llamaXia logs, no sensitive
+  docs. The founder can drop his own `.md`/`.txt` into
+  `data/rag-docs/` (runtime, gitignored) and re-run ingest.
+- Chunking: by heading/paragraph, max ~1200 chars, each chunk cited
+  by source file + section + first line number.
+- Retrieval: keyword/BM25-style (TF x IDF + section-title bonus),
+  top 3–5 chunks. No embeddings, no external API, $0. Chunks live
+  in the DB (`rag_chunks` table, Postgres on the VPS / SQLite
+  locally) with a plain-file `data/rag-docs/chunks.jsonl` fallback,
+  so search still works with no live DB.
+- Chat wiring: `use_rag: true` on `POST /api/v1/chat`, or a
+  doc-question phrase in the message, prepends the retrieved
+  passages to the engine's system prompt (with an "answer only from
+  these passages, cite by file" instruction) and emits `citation`
+  events. No match → a "no matching local documents" citation and
+  an instruction to say so honestly, never an invented answer. The
+  stub engine ignores the system prompt, so with the stub the
+  citations are the visible RAG output; xai / pocketpal receive the
+  passages for real.
+- UI: a "Local docs (RAG)" checkbox in the chat controls, plus a
+  search + re-index panel in the right sidebar.
+- Still missing: real embeddings + pgvector search (keyword
+  retrieval is v1, not semantic), and PocketPal wiring so the
+  offline Qwen actually grounds its answers on the passages.
+
+## 6.4 Security Auditor — hourly, read-only, log-only (built Nov 15, 2026)
+
+File: `backend/app/security_audit.py`, router
+`backend/app/routers/security_audit.py`, routine record
+`routines/security-auditor.json` (cron `0 * * * *`, interval 3600s,
+not deployed yet).
+
+- Bot: `security-auditor`, schedule `hourly_background+on_demand`,
+  asks nothing, interrupts nobody, messages nobody. It checks, it
+  never fixes — no auto-remediation, no restarts, no outward sends.
+- Ten checks, all read-only: `caddy_up` (unauthenticated /health
+  must be 401), `caddy_auth` (configured credentials must get 200),
+  `api_health`, `database` (SELECT 1), `redis` (PING when
+  configured), `worker_time_auditor` (not paused, last run not
+  failed), `disk` (warn 80% / fail 90%), `open_ports` (only
+  22/80/443), `failed_auth_attempts` (401 lines in the Caddy log,
+  warn >25 / fail >100), `env_permissions` (.env must be 600).
+- Each run writes one timestamped line per check to
+  `data/memory/security-auditor.md`, saves the full result to
+  `data/security-audit-latest.json`, logs a structured event, and
+  creates an `alerts` row per WARN (warn) / FAIL (critical). A
+  clean pass creates no alerts. Checks that cannot run here skip
+  honestly instead of faking a pass — in local dev the Caddy checks
+  skip (no public URL), the auth check skips (no
+  `CROCBOT_AUTH_PASSWORD`), and the log check skips (no
+  `CROCBOT_CADDY_LOG_PATH`).
+- The worker runs it, not an LLM turn:
+  `python -m app.agent.worker --bot security-auditor --interval-s 3600`
+  (compose service `worker-security-auditor`, same resource caps as
+  the other workers). On-demand: `GET
+  /api/v1/bots/security-auditor/audit`.
+- Known limits: on the VPS the worker container sees only its own
+  network namespace, so `open_ports` there checks the container,
+  not the host — a host-level port scan is still a manual step.
+  Alert delivery is the alerts table only — no push, no message —
+  until a delivery route is built.
+
 ## 7. What is still missing (do not claim otherwise)
 
 - **Working chat UI: BUILT.** `web/index.html` (no build step),
@@ -408,6 +484,9 @@ gets a plain file at `data/memory/<bot-id>.md` (`backend/app/memory.py`):
   `deploy/crocbot-x.service` are files only. Docker is not installed
   on this machine, so the compose stack was validated as YAML only —
   never `docker compose up`. The deploy agent runs it on the VPS.
+  That includes the `worker-security-auditor` service (hourly audit):
+  it is defined and tested locally, not started on the VPS, and its
+  alerts live only in the alerts table until a delivery route exists.
 - **No real API key.** `XAI_API_KEY` is unset here; live xAI calls
   were never made. First engineering step on the VPS: `GET /v1/models`
   + one `POST /v1/responses` with `web_search`, using a real key.
@@ -544,6 +623,12 @@ backend/
   app/agent/worker.py    one worker per bot (scheduled runs)
   app/memory.py          plain-file memory (data/memory/<bot>.md) +
                          per-turn memory lines; DB stays searchable
+  app/rag.py             Private RAG v1: local docs, chunking, keyword
+                         retrieval, cited; DB + plain-file fallback
+  app/security_audit.py  Security Auditor: hourly read-only checks,
+                         log-only, alert on WARN/FAIL, never fixes
+  app/routers/rag.py     POST /api/v1/rag/ingest, GET /api/v1/rag/search
+  app/routers/security_audit.py  GET /api/v1/bots/security-auditor/audit[/latest]
   app/routers/chat.py    SSE chat, conversations, runs + resume
   app/routers/bots.py    roster CRUD
   app/routers/handoffs.py  bot-to-bot handoffs (logged)
@@ -552,12 +637,13 @@ backend/
   app/routers/metrics.py /metrics + alerts
   requirements.txt       fastapi, uvicorn, httpx, sqlalchemy, psycopg, pytest
   Dockerfile             python:3.12-slim, non-root, healthcheck
-  tests/                 59 tests (models, payguard, tools, engines,
+  tests/                 88 tests (models, payguard, tools, engines,
                          durable, guardrails, observability, API,
-                         handoffs, UI)
+                         handoffs, UI, rag, security-auditor)
 web/
   index.html             working chat UI (no build step), served at /ui/
-docker-compose.yml       caddy, api, worker-time-auditor (+ template), postgres, redis
+docker-compose.yml       caddy, api, worker-time-auditor, worker-security-auditor (+ template), postgres, redis
+routines/security-auditor.json  hourly routine record (cron, checks, alert policy, not deployed)
 Caddyfile                {$CROCBOT_DOMAIN} -> api:8000
 deploy/crocbot-x.service systemd unit (journald, restart limits, caps)
 docs/BACKEND.md          this file

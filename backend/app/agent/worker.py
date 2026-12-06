@@ -55,6 +55,14 @@ async def run_bot_once(bot_id: str) -> str:
             log_event(logger, "warning", "worker: bot paused, skipping run",
                       bot_id=bot_id, reason=bot.paused_reason)
             return "skipped: paused"
+        if bot_id == "security-auditor":
+            # Read-only audit, not an LLM turn: check, log, never fix.
+            from app.security_audit import log_audit, run_audit
+
+            result = log_audit(run_audit(db=db), db=db)
+            log_event(logger, "info", "worker: security audit finished",
+                      bot_id=bot_id, status=result["overall"])
+            return f"completed: {result['overall']}"
         check_disk(db)
         alert = check_crash_loop(db, bot_id)
         if alert is not None:

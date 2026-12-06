@@ -72,6 +72,31 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Hourly Security Auditor — read-only checks, log-only, never fixes.
+  # Runs the audit module directly (no LLM turn). Not deployed yet:
+  # the deploy agent starts this service on the VPS.
+  worker-security-auditor:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://crocbot:${POSTGRES_PASSWORD}@postgres:5432/crocbot
+      CROCBOT_DOMAIN: ${CROCBOT_DOMAIN}
+      CROCBOT_API_URL: http://api:8000
+    volumes:
+      - crocbot_data:/app/data
+    command: ["python", "-m", "app.agent.worker", "--bot", "security-auditor", "--interval-s", "3600"]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
   worker:
     build:
       context: .
