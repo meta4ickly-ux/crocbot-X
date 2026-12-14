@@ -3,14 +3,21 @@
 Run locally:
     cd backend && ../.venv/bin/uvicorn app.main:app --reload --port 8000
 
+Auth (C-2): every /api/v1/* route requires the CROCBOT_API_TOKEN
+(see app/auth.py). /health and /ready stay public liveness/readiness
+probes; /ready reports engine availability without probing the phone
+(M-14) and never returns DB exception text (M-15).
+
 v1 notes (see docs/BACKEND.md):
-- No auth in v1. Single-user service; bind to localhost locally and
-  put Caddy + auth in front of it on the VPS before exposing it.
+- Single-user service; bind to localhost locally and put Caddy + auth
+  in front of it on the VPS before exposing it.
 - /health is liveness (no DB), /ready checks the DB.
 """
 from __future__ import annotations
 
+import ipaddress
 import time
+import urllib.parse
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -31,8 +38,25 @@ limiter = RateLimiter(settings.rate_limit_per_min)
 logger = get_logger("crocbot")
 
 
+def _fail_fast_on_empty_db_password() -> None:
+    """Refuse to start when a Postgres DATABASE_URL has no password
+    (L-12): an empty password in .env must fail here, loudly, instead
+    of the API coming up against an unreachable or trust-auth DB."""
+    url = settings.database_url
+    scheme = url.split("://", 1)[0]
+    if scheme != "postgres" and not scheme.startswith("postgresql"):
+        return
+    password = urllib.parse.urlparse(url).password
+    if not password:
+        raise RuntimeError(
+            "DATABASE_URL is a Postgres URL with an empty password — "
+            "set POSTGRES_PASSWORD / DATABASE_URL in .env (see .env.example)"
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _fail_fast_on_empty_db_password()
     init_db()
     db = SessionLocal()
     try:
@@ -42,7 +66,13 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Crocbot X", version="0.3.0", lifespan=lifespan)
+_docs_enabled = settings.env.strip().lower() != "prod" or settings.enable_docs
+app = FastAPI(
+    title="Crocbot X", version="0.3.0", lifespan=lifespan,
+    docs_url="/docs" if _docs_enabled else None,
+    redoc_url="/redoc" if _docs_enabled else None,
+    openapi_url="/openapi.json" if _docs_enabled else None,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
@@ -69,25 +99,74 @@ if _WEB_DIR.is_dir():
 
 
 @app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    """Security headers on every response (M-17)."""
+    response = await call_next(request)
+    response.headers["Strict-Transport-Security"] = (
+        "max-age=31536000; includeSubDomains"
+    )
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+    )
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+def _is_trusted_proxy(host: str) -> bool:
+    """True when the direct client is our own reverse proxy (M-11):
+    an explicitly listed host, or a private/loopback address — the
+    Caddy container on the Docker network, or localhost in dev.
+    Only then is X-Forwarded-For honoured."""
+    if host in settings.trusted_proxies:
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return addr.is_private or addr.is_loopback
+
+
+def _rate_limit_key(request: Request) -> str:
+    host = request.client.host if request.client else "unknown"
+    if _is_trusted_proxy(host):
+        forwarded = request.headers.get("x-forwarded-for") or ""
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    return host
+
+
+@app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
-    if request.url.path.startswith("/api/"):
-        key = request.client.host if request.client else "unknown"
-        if not limiter.allow(key):
+    # M-11: the limit applies to every route that does work or exposes
+    # data — all /api/v1/*, /ready (DB check) and /metrics — keyed per
+    # real client (X-Forwarded-For from Caddy only — see
+    # _is_trusted_proxy). Three no-cost, no-data routes are exempt:
+    # /health (liveness — Docker HEALTHCHECK and the Security Auditor
+    # poll it, and a 429 there would falsely mark the service down),
+    # / (a constant service banner) and /ui/* (static files).
+    path = request.url.path
+    if path not in ("/health", "/") and not path.startswith("/ui"):
+        if not limiter.allow(_rate_limit_key(request)):
             return JSONResponse(status_code=429, content={"detail": "rate limit exceeded"})
     return await call_next(request)
 
 
 @app.get("/")
 def root():
-    return {
+    body = {
         "service": "crocbot-x",
         "version": "0.3.0",
         "engine": settings.default_engine,
         "pay": "disabled ($0 moved)",
-        "docs": "/docs",
         "health": "/health",
         "ui": "/ui/",
     }
+    if _docs_enabled:
+        body["docs"] = "/docs"
+    return body
 
 
 @app.get("/health")
@@ -104,5 +183,13 @@ def ready():
         finally:
             db.close()
     except Exception as exc:
-        return JSONResponse(status_code=503, content={"status": "not ready", "detail": str(exc)})
-    return {"status": "ready", "engines": engine_status()}
+        # Generic detail (M-15): never return DB exception text.
+        log_event(logger, "warning", "readiness check failed",
+                  error=type(exc).__name__)
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not ready", "detail": "database unavailable"},
+        )
+    # No live probe here (M-14): engine availability is reported
+    # without contacting the phone — see engine_status(probe=False).
+    return {"status": "ready", "engines": engine_status(probe=False)}

@@ -10,11 +10,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from ..auth import require_auth
 from ..db import Bot, Handoff, _utcnow, get_db
 from ..observability import get_logger, log_event
 
 logger = get_logger("crocbot.handoffs")
-router = APIRouter(prefix="/api/v1/handoffs", tags=["handoffs"])
+router = APIRouter(
+    prefix="/api/v1/handoffs", tags=["handoffs"],
+    dependencies=[Depends(require_auth)],
+)
 
 
 class HandoffCreate(BaseModel):
@@ -55,7 +59,10 @@ def create_handoff(body: HandoffCreate, db: Session = Depends(get_db)):
 
 @router.get("")
 def list_handoffs(to_bot_id: str | None = None, from_bot_id: str | None = None,
-                  status: str | None = None, db: Session = Depends(get_db)):
+                  status: str | None = None, limit: int = 50, offset: int = 0,
+                  db: Session = Depends(get_db)):
+    limit = max(1, min(limit, 200))
+    offset = max(0, offset)
     query = db.query(Handoff).order_by(Handoff.created_at.desc())
     if to_bot_id:
         query = query.filter(Handoff.to_bot_id == to_bot_id)
@@ -65,7 +72,7 @@ def list_handoffs(to_bot_id: str | None = None, from_bot_id: str | None = None,
         if status not in ("pending", "completed", "failed"):
             raise HTTPException(status_code=400, detail=f"unknown status {status!r}")
         query = query.filter(Handoff.status == status)
-    return [_out(h) for h in query.all()]
+    return [_out(h) for h in query.limit(limit).offset(offset).all()]
 
 
 @router.get("/{handoff_id}")

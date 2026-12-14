@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 
 from .config import settings
+from .security import redact
 
 _BOT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 NOTE_KINDS = ("rule", "preference", "note", "turn")
@@ -45,7 +46,9 @@ def append_memory_note(bot_id: str, note: str, kind: str = "note") -> str:
     """Append one timestamped line. Returns the full file content."""
     if kind not in NOTE_KINDS:
         raise ValueError(f"unknown memory kind {kind!r}")
-    note = (note or "").strip()
+    # L-10: redact before the write — a pasted key in a note never
+    # persists in the plain-file memory.
+    note = redact((note or "").strip())
     if not note:
         raise ValueError("memory note must not be empty")
     if "\n" in note:

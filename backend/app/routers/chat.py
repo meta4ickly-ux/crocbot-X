@@ -16,20 +16,28 @@ from sqlalchemy.orm import Session
 from ..agent import durable
 from ..agent.loop import daily_budget_remaining, run_turn
 from ..agent.tools import execute_tool
+from ..auth import require_auth
 from ..config import settings
 from ..db import Approval, Conversation, Message, Run, _utcnow, get_db, list_bots
 from ..models import RetiredModelError, validate_model
 
-router = APIRouter(prefix="/api/v1", tags=["chat"])
+router = APIRouter(
+    prefix="/api/v1", tags=["chat"],
+    dependencies=[Depends(require_auth)],
+)
+
+# A conversation returns at most this many messages (M-15).
+_MAX_MESSAGES_PER_CONVERSATION = 200
 
 
 class ChatRequest(BaseModel):
-    message: str
+    # No user_id field (H-2): the budget is keyed to the authenticated
+    # identity, never to a client-supplied string.
+    message: str = Field(..., max_length=settings.max_message_chars)
     conversation_id: str | None = None
     bot_id: str | None = None
     engine: str | None = None
     model: str = "grok-4.7"
-    user_id: str = "founder"
     # Private RAG: answer from the local docs (see app/rag.py). Also
     # auto-triggers on doc-question phrases in the message.
     use_rag: bool = False
@@ -37,7 +45,7 @@ class ChatRequest(BaseModel):
 
 class MessageCreate(BaseModel):
     role: str = Field(default="user")
-    content: str
+    content: str = Field(..., max_length=settings.max_message_chars)
 
 
 class ConversationCreate(BaseModel):
@@ -52,7 +60,7 @@ def _sse(event: dict) -> str:
 def _conversation_out(conv: Conversation, db: Session) -> dict:
     messages = (
         db.query(Message).filter(Message.conversation_id == conv.id)
-        .order_by(Message.created_at).all()
+        .order_by(Message.created_at).all()[-_MAX_MESSAGES_PER_CONVERSATION:]
     )
     return {
         "id": conv.id,
@@ -71,10 +79,11 @@ def _conversation_out(conv: Conversation, db: Session) -> dict:
 
 
 @router.post("/chat")
-async def chat(req: ChatRequest, db: Session = Depends(get_db)):
+async def chat(req: ChatRequest, db: Session = Depends(get_db),
+               identity: str = Depends(require_auth)):
     # The xAI model registry applies only to xAI-backed engines
     # (muse default / xai). Other engines use their own models —
-    # PocketPal uses a local GGUF id, Codex/Pi their own — so a
+    # PocketPal uses a local GGUF id, Pi its own local model — so a
     # non-grok model name must not be rejected here.
     if (req.engine or "muse").lower() in ("muse", "xai"):
         try:
@@ -83,7 +92,8 @@ async def chat(req: ChatRequest, db: Session = Depends(get_db)):
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if daily_budget_remaining(db, req.user_id, settings.daily_budget_usd) <= 0:
+    # H-2: the budget is keyed to the authenticated identity.
+    if daily_budget_remaining(db, identity, settings.daily_budget_usd) <= 0:
         raise HTTPException(status_code=429, detail="daily budget exhausted ($0 left)")
 
     if req.conversation_id:
@@ -116,7 +126,7 @@ async def chat(req: ChatRequest, db: Session = Depends(get_db)):
         async for event in run_turn(
             db, conversation=conversation, bot_id=req.bot_id, bot_name=bot_name,
             system_prompt=system_prompt, user_text=req.message,
-            engine_name=req.engine, model=req.model, user_id=req.user_id,
+            engine_name=req.engine, model=req.model, user_id=identity,
             use_rag=req.use_rag,
         ):
             yield _sse(event)
@@ -126,8 +136,14 @@ async def chat(req: ChatRequest, db: Session = Depends(get_db)):
 
 
 @router.get("/conversations")
-def get_conversations(db: Session = Depends(get_db)):
-    convs = db.query(Conversation).order_by(Conversation.updated_at.desc()).all()
+def get_conversations(limit: int = 50, offset: int = 0,
+                      db: Session = Depends(get_db)):
+    limit = max(1, min(limit, 200))
+    offset = max(0, offset)
+    convs = (
+        db.query(Conversation).order_by(Conversation.updated_at.desc())
+        .limit(limit).offset(offset).all()
+    )
     return [_conversation_out(c, db) for c in convs]
 
 
@@ -224,8 +240,9 @@ async def resume_run_endpoint(run_id: str, db: Session = Depends(get_db)):
                     workdir=settings.workdir, allowlist=settings.fetch_allowlist,
                     allow_shell=settings.allow_shell, approved=True,
                 )
-            except Exception as exc:
-                result = {"error": str(exc)}
+            except Exception:
+                # Generic result (M-15): never surface tool/DB internals.
+                result = {"error": "tool failed"}
             durable.checkpoint(db, run, (steps[-1].seq + 1) if steps else 1,
                                "tool_result", {"tool": approval.tool_name, "result": result})
             yield _sse({"type": "tool_result", "tool": approval.tool_name, "result": result})

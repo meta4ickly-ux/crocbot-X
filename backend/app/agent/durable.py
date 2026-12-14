@@ -1,7 +1,7 @@
 """Durable runs — the Pi Durable pattern, ported to Python/SQLite.
 
-What Pi Durable does (sources: developers.cloudflare.com/agents/
-harnesses/pi/ ; Pi Durable 1.5 changelog, Agents SDK 0.33):
+What Pi Durable does (sources: Pi Durable 1.5 changelog,
+Agents SDK 0.33):
 - Every model request and tool call becomes a small task that saves a
   checkpoint BEFORE the agent moves on.
 - State lives in durable storage (Pi: SQLite tables prefixed ``pi_``;
@@ -17,11 +17,17 @@ harnesses/pi/ ; Pi Durable 1.5 changelog, Agents SDK 0.33):
   ~27x fewer SQLite transactions); a crash can lose ~1s of streamed
   output. We do the same: the JSONL run log is flushed per step, not
   per token.
-- Gaps Pi Durable does NOT solve (Cloudflare docs say so plainly):
+- Gaps Pi Durable does NOT solve (Pi Durable docs say so plainly):
   no built-in tool approval step — our approval gate sits on top of
   the journal, it is not part of it. Pi Durable is experimental and
   its API can change in minor releases; Pi 1.5 data cannot be read by
   Pi 1.4.
+
+Decision (Dec 2026, "our code" Phase 1): Pi runs as a LOCAL
+subprocess — already the ``pi`` engine — never on Cloudflare.
+No Cloudflare Durable Objects, no Cloudflare hosting for the agent
+runtime. The old docs note suggesting Pi in a Cloudflare Durable
+Object was deleted so the dependency is not built by accident later.
 
 Our port: same journal semantics, same restart limit (5), same stop
 reasons, same replay rule — completed replayable steps are re-used,
@@ -39,9 +45,23 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import Run, RunStep, _utcnow
+from ..security import redact
 
 RESTART_LIMIT = 5  # Pi Durable default
 STOP_REASONS = ("completed", "turn_limit", "restart_limit", "interrupted", "error", "awaiting_approval")
+
+
+def _redact_payload(payload: dict) -> dict:
+    """Redact anything credential-shaped from a journal payload (L-10).
+
+    The payload is serialized, redacted as text, and parsed back, so
+    secrets are stripped from nested strings too — a pasted key in
+    chat never persists in the run journal.
+    """
+    try:
+        return json.loads(redact(json.dumps(payload)))
+    except (ValueError, TypeError):
+        return payload
 
 
 def create_run(db: Session, *, conversation_id: str | None, bot_id: str | None,
@@ -56,7 +76,7 @@ def create_run(db: Session, *, conversation_id: str | None, bot_id: str | None,
 def checkpoint(db: Session, run: Run, seq: int, kind: str, payload: dict,
                *, replayable: bool = True, status: str = "completed") -> RunStep:
     """Save one step BEFORE moving on. This is the durability primitive."""
-    step = RunStep(run_id=run.id, seq=seq, kind=kind, payload=payload,
+    step = RunStep(run_id=run.id, seq=seq, kind=kind, payload=_redact_payload(payload),
                    status=status, replayable=replayable)
     db.add(step)
     run.steps_total = seq
@@ -119,8 +139,9 @@ def run_log_path(run_id: str) -> str:
 
 
 def append_run_log(run_id: str, record: dict) -> None:
-    """Append one JSONL line to the run log. Secrets are never logged —
-    callers must redact before calling this."""
+    """Append one JSONL line to the run log. The line is redacted
+    before writing (L-10) — callers no longer need to redact first."""
     path = run_log_path(run_id)
     with open(path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({**record, "ts": dt.datetime.now(dt.timezone.utc).isoformat()}) + "\n")
+        line = json.dumps({**record, "ts": dt.datetime.now(dt.timezone.utc).isoformat()})
+        fh.write(redact(line) + "\n")

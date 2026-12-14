@@ -9,6 +9,11 @@ How it works:
   the founder drops a .md/.txt file into ``data/rag-docs/`` himself
   and re-runs ingest — no private files, no llamaXia logs, no
   sensitive docs are ever pulled in by this code.
+- Public-by-ingestion (L-15): anything in ``data/rag-docs/`` IS
+  indexed and becomes retrievable via search and chat. Treat that
+  folder as public: never drop a private file there. Ingest/search
+  are auth-gated at the router (C-2), but the folder's contents are
+  public to anyone who can call the API.
 - Ingest copies the seed docs into ``data/rag-docs/`` (runtime,
   gitignored, never committed), chunks them by heading/paragraph,
   and stores the chunks in the DB (Postgres on the VPS, SQLite

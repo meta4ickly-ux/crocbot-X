@@ -28,6 +28,18 @@ Checks (all read-only):
   local-root bugs); an unknown series warns, an unreadable version
   skips. Read-only: uname only, never a patch, reboot, or install.
 
+Host vs container (L-16): two checks assume the host, and inside a
+worker container they see the container instead — ``open_ports``
+reads ``/proc/net/tcp`` (the container's namespace, not the host's)
+and ``env_permissions`` reads ``REPO_ROOT/.env`` (not present in the
+container). Run the auditor on the host, or mount the host's
+``/proc`` read-only at ``/host/proc`` and set
+``CROCBOT_PROC_DIR=/host/proc``, and bind-mount the server ``.env``
+read-only at ``/app/.env`` (see docker-compose.yml
+worker-security-auditor). The public-URL probe uses ``https://``
+when the domain is real (C-1 TLS); ``CROCBOT_PUBLIC_URL`` wins when
+set, and may be ``http://`` only for a local/plain-IP entry point.
+
 CVE tagging (Dec 6, 2026): a WARN/FAIL finding can carry ``cve_ids`` —
 the known CVEs in the same failure class as the finding, so the
 founder sees *which* named vulnerability the open door belongs to.
@@ -365,16 +377,16 @@ def _utc_iso() -> str:
 def _public_base_url() -> str | None:
     """Public entry point, if one is configured.
 
-    CROCBOT_PUBLIC_URL wins; otherwise CROCBOT_DOMAIN (the Caddyfile
-    serves http:// on an IP, TLS on a real domain). The .env.example
-    placeholder is not a real domain.
+    CROCBOT_PUBLIC_URL wins; otherwise CROCBOT_DOMAIN. A real domain
+    is probed over https:// (C-1 TLS); the .env.example placeholder
+    is not a real domain.
     """
     url = os.environ.get("CROCBOT_PUBLIC_URL", "").strip()
     if url:
         return url.rstrip("/")
     domain = os.environ.get("CROCBOT_DOMAIN", "").strip()
     if domain and domain != "chat.example.com":
-        return f"http://{domain}"
+        return f"https://{domain}"
     return None
 
 
@@ -419,13 +431,17 @@ def _listening_ports() -> list[int] | None:
     """Listening TCP ports from /proc/net/tcp{,6} (Linux only).
 
     Returns None when the table cannot be read — the check then
-    skips honestly instead of reporting a fake pass.
+    skips honestly instead of reporting a fake pass. CROCBOT_PROC_DIR
+    overrides the /proc root (L-16): set it to /host/proc when the
+    host's /proc is mounted read-only into the auditor container,
+    so the check sees the host's ports, not the container's.
     """
+    proc_dir = Path(os.environ.get("CROCBOT_PROC_DIR", "/proc"))
     ports: set[int] = set()
     read_any = False
     for name in ("tcp", "tcp6"):
         try:
-            lines = (Path("/proc/net") / name).read_text(encoding="utf-8").splitlines()[1:]
+            lines = (proc_dir / "net" / name).read_text(encoding="utf-8").splitlines()[1:]
         except OSError:
             continue
         read_any = True

@@ -3,16 +3,25 @@
 Local only — no embeddings, no external calls, $0. Ingest re-indexes
 the repo's own public docs (see app/rag.py); search returns keyword-
 scored chunks cited by source file + section + line.
+
+Public-by-ingestion (L-15): anything dropped into ``data/rag-docs/``
+is indexed and becomes retrievable via search and chat. Only the
+founder drops files there, and ingest/search are auth-gated (C-2) —
+never put a private file in that folder.
 """
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from ..auth import require_auth
 from ..db import get_db
 from ..rag import ingest, search
 
-router = APIRouter(prefix="/api/v1/rag", tags=["rag"])
+router = APIRouter(
+    prefix="/api/v1/rag", tags=["rag"],
+    dependencies=[Depends(require_auth)],
+)
 
 
 @router.post("/ingest")

@@ -9,10 +9,14 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from ..auth import require_auth
 from ..db import Bot, get_db
 from ..security_audit import BOT_ID, load_latest, run_and_log
 
-router = APIRouter(prefix="/api/v1/bots/security-auditor", tags=["security-audit"])
+router = APIRouter(
+    prefix="/api/v1/bots/security-auditor", tags=["security-audit"],
+    dependencies=[Depends(require_auth)],
+)
 
 
 def _require_bot(db: Session) -> Bot:

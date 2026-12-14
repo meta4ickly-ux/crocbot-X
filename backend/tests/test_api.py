@@ -32,20 +32,21 @@ def test_bots_roster_and_time_auditor_mode():
     with _client() as client:
         bots = client.get("/api/v1/bots").json()
         by_id = {b["id"]: b for b in bots}
-        # 7 named bots from the reference image + Developer, Researcher,
-        # Inbox, llamaXia Judge, Security Auditor; hidden bots excluded.
+        # 19-bot roster (revival Dec 11, 2026): 17 visible; Title Judge
+        # (youtube-titles) and Fuel Log (calorie-tracker) parked hidden.
         assert set(by_id) == {
-            "time-auditor", "calorie-tracker", "technical-explainer",
-            "david-todoist", "github-viewer", "youtube-titles",
-            "new-discord-manager", "developer", "researcher", "inbox",
-            "llamaxia-judge", "security-auditor",
+            "time-auditor", "technical-explainer", "david-todoist",
+            "github-viewer", "new-discord-manager", "developer",
+            "researcher", "inbox", "llamaxia-judge", "security-auditor",
+            "hidden-bot-1", "hidden-bot-2", "hidden-bot-3", "hidden-bot-4",
+            "hidden-bot-5", "hidden-bot-6", "hidden-bot-7",
         }
         auditor = by_id["time-auditor"]
         assert auditor["schedule_mode"] == "daily_background+on_demand"
         assert auditor["asks_permission"] is False
         assert auditor["interrupts_user"] is False
         assert auditor["messages_others"] is False
-        assert auditor["model"] == "grok-4.3"
+        assert auditor["model"] == "Qwen2.5-3B-Instruct-Q4_K_M"
         sec = by_id["security-auditor"]
         assert sec["schedule_mode"] == "hourly_background+on_demand"
         assert sec["schedule_cron"] == "0 * * * *"
@@ -54,10 +55,10 @@ def test_bots_roster_and_time_auditor_mode():
         assert sec["messages_others"] is False
         judge = by_id["llamaxia-judge"]
         assert "Pay" in judge["description"] and "disabled" in judge["description"]
-        assert by_id["developer"]["model"] == "grok-build-0.1"
-        assert by_id["researcher"]["model"] == "grok-4.7"
+        assert by_id["developer"]["model"] == "Qwen2.5-3B-Instruct-Q4_K_M"
+        assert by_id["researcher"]["model"] == "Qwen2.5-3B-Instruct-Q4_K_M"
         hidden = client.get("/api/v1/bots?include_hidden=true").json()
-        assert len(hidden) == 19  # 12 named + 7 hidden placeholders
+        assert len(hidden) == 19  # 17 visible + 2 parked (Title Judge, Fuel Log)
 
 
 def test_chat_dry_run_sse():

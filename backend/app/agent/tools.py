@@ -125,8 +125,23 @@ def execute_tool(name: str, args: dict, *, workdir: str, allowlist: list[str],
     if name == "fetch_url":
         import httpx
 
+        # H-4: redirects are NOT followed blindly. Each hop is fetched
+        # with follow_redirects=False and the Location target is
+        # re-validated through check_fetch_url (allow-list + IP block,
+        # incl. CGNAT 100.64/10) before following, max 3 hops.
         url = check_fetch_url(str(args.get("url", "")), allowlist)
-        resp = httpx.get(url, timeout=15, follow_redirects=True)
+        resp = None
+        for _hop in range(4):
+            resp = httpx.get(url, timeout=15, follow_redirects=False)
+            if resp.status_code not in (301, 302, 303, 307, 308):
+                break
+            location = resp.headers.get("location")
+            if not location:
+                break
+            from urllib.parse import urljoin
+
+            url = check_fetch_url(urljoin(url, location), allowlist)
+        assert resp is not None
         return {"tool": name, "url": url, "status": resp.status_code,
                 "text": resp.text[:4000]}
     if name == "read_file":
@@ -148,7 +163,7 @@ def execute_tool(name: str, args: dict, *, workdir: str, allowlist: list[str],
     if name == "run_shell":
         if not allow_shell:
             raise ValueError("run_shell is disabled: CROCBOT_ALLOW_SHELL is not true")
-        raise ValueError("run_shell is not implemented in v1 — use the Codex/Pi engine instead")
+        raise ValueError("run_shell is not implemented in v1 — use the Pi engine instead")
     if name in ("send_email", "post_message"):
         return {"tool": name, "stub": True,
                 "error": f"{name} is not configured in v1 — no message was sent"}

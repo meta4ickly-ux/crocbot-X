@@ -1,4 +1,9 @@
-FROM python:3.12-slim
+# NOTE ("our code" Phase 1, Dec 2026): python:3.12-slim stays on
+# Docker Hub — no verified GHCR equivalent exists for the official
+# Python image. Mirror it to a self-hosted registry / GHCR org
+# namespace before switching; do not invent a ghcr.io path.
+# Pinned by digest (M-16): resolved Dec 9, 2026 from Docker Hub.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1

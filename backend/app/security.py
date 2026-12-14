@@ -33,8 +33,16 @@ def redact(text: str) -> str:
     return out
 
 
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
 def is_ip_blocked(ip: str) -> bool:
-    """True for private, loopback, link-local, multicast, reserved IPs."""
+    """True for private, loopback, link-local, multicast, reserved IPs.
+
+    Also blocks CGNAT ``100.64.0.0/10`` explicitly (H-4): Python's
+    ``is_private`` is False for that range, so a Tailscale address
+    such as ``100.121.19.70`` would otherwise pass as public.
+    """
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
@@ -46,6 +54,7 @@ def is_ip_blocked(ip: str) -> bool:
         or addr.is_multicast
         or addr.is_reserved
         or addr.is_unspecified
+        or addr in _CGNAT
     )
 
 

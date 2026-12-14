@@ -13,10 +13,15 @@ the relay is not implemented yet, and closes — a stub, not a relay.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, WebSocket
+from fastapi import APIRouter, Depends, WebSocket
 from pydantic import BaseModel
 
-router = APIRouter(prefix="/api/v1", tags=["media"])
+from ..auth import require_auth, websocket_authorized
+
+router = APIRouter(
+    prefix="/api/v1", tags=["media"],
+    dependencies=[Depends(require_auth)],
+)
 
 
 class ImageRequest(BaseModel):
@@ -60,6 +65,11 @@ def voice_realtime():
 
 @router.websocket("/voice/ws")
 async def voice_ws(websocket: WebSocket):
+    # Router-level Depends() does not run for WebSockets, so the token
+    # is checked here before accepting (C-2).
+    if not websocket_authorized(websocket):
+        await websocket.close(code=4401)
+        return
     await websocket.accept()
     await websocket.send_json({
         "type": "error",

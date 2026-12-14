@@ -77,8 +77,14 @@ def get_logger(name: str = "crocbot") -> logging.Logger:
 
 
 def log_event(logger: logging.Logger, level: str, msg: str, **fields) -> None:
-    """Log one structured event with per-bot / per-run fields."""
-    getattr(logger, level)(msg, extra={"fields": fields})
+    """Log one structured event with per-bot / per-run fields.
+
+    String fields are redacted first (L-10): a credential-shaped
+    value in a log field never reaches stdout/journald."""
+    from .security import redact
+
+    clean = {k: (redact(v) if isinstance(v, str) else v) for k, v in fields.items()}
+    getattr(logger, level)(redact(msg), extra={"fields": clean})
 
 
 # --- stats ---------------------------------------------------------------

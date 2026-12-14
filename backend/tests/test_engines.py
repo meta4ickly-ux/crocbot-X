@@ -96,14 +96,14 @@ def test_pocketpal_engine_streams_tokens_and_done():
     assert seen["url"] == "http://127.0.0.1:8080/v1/chat/completions"
     # The chat default model (grok-4.7) is not a local model id, so it
     # resolves to the configured PocketPal model.
-    assert seen["body"]["model"] == "Qwen2.5-0.5B-Instruct"
+    assert seen["body"]["model"] == "Qwen2.5-3B-Instruct-Q4_K_M"
     assert seen["body"]["messages"][-1] == {"role": "user", "content": "hello there"}
     tokens = [e["text"] for e in events if e["type"] == "token"]
     assert tokens == ["Hel", "lo"]
     done = events[-1]
     assert done["type"] == "done"
     assert done["engine"] == "pocketpal"
-    assert done["model"] == "Qwen2.5-0.5B-Instruct"
+    assert done["model"] == "Qwen2.5-3B-Instruct-Q4_K_M"
     assert done["text"] == "Hello"
     assert done["usage"]["cost_usd"] == 0.0
 
@@ -176,10 +176,14 @@ def test_pocketpal_engine_http_error_is_error_event():
     assert "503" in events[-1]["detail"]
 
 
-def test_pocketpal_available_true_when_models_responds():
+def test_pocketpal_available_true_when_chat_probe_responds():
+    # The PocketPal POC has no GET /models; availability probes with a
+    # tiny POST /chat/completions (Dec 11 roster plan). Even an error
+    # body means reachable.
     def handler(request: httpx.Request) -> httpx.Response:
-        assert str(request.url) == "http://127.0.0.1:8080/v1/models"
-        return httpx.Response(200, json={"data": [{"id": "Qwen2.5-0.5B-Instruct"}]})
+        assert request.method == "POST"
+        assert str(request.url) == "http://127.0.0.1:8080/v1/chat/completions"
+        return httpx.Response(200, json={"choices": [{"message": {"content": "p"}}]})
 
     ok, detail = PocketPalEngine(transport=httpx.MockTransport(handler)).available()
     assert ok is True
@@ -197,7 +201,9 @@ def test_pocketpal_available_false_when_unreachable():
 
 def test_engine_status_lists_all_engines():
     status = {s["engine"]: s for s in engine_status()}
-    assert set(status) == {"muse", "xai", "codex", "pi", "stub", "pocketpal"}
+    # L-13: "codex" was retired in Phase 1 ("our code", Dec 2026) —
+    # get_engine("codex") raises; it is no longer in engine_status().
+    assert set(status) == {"muse", "xai", "pi", "stub", "pocketpal"}
     assert status["muse"]["available"] is True
     assert status["stub"]["available"] is True
     assert status["pi"]["available"] is False

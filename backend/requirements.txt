@@ -1,6 +1,10 @@
-fastapi>=0.115
-uvicorn[standard]>=0.30
-httpx>=0.28
-sqlalchemy>=2.0
-psycopg[binary]>=3.2
-pytest>=8.0
+# Pinned exact versions (M-16) — the versions verified in the local
+# venv on Dec 9, 2026. A fresh build installs exactly these, never a
+# newer (possibly vulnerable) release. requirements.lock (pip freeze)
+# is the full transitive lockfile; bump both together.
+fastapi==0.163.1
+uvicorn[standard]==0.54.0
+httpx==0.28.1
+sqlalchemy==2.1.8
+psycopg[binary]==3.3.9
+pytest==9.2.0

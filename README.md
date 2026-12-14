@@ -42,7 +42,7 @@ python3 -m crocbot_x --dry-run
 ## Structure
 - `backend/` — FastAPI service (see `docs/BACKEND.md`)
   - `app/main.py` — app, `/health`, `/ready`, serves the UI at `/ui/`
-  - `app/agent/` — engines (muse/codex/pi/pocketpal/stub/xai), loop, durable runs, guardrails, tools, pay guard, per-bot worker
+  - `app/agent/` — engines (muse/pi/pocketpal/stub/xai), loop, durable runs, guardrails, tools, pay guard, per-bot worker
   - `app/local_model.py` — local-model client (PocketPal/Qwen on the Razr, dry-run, no network) + fit-check before loading
   - `app/rag.py` — Private RAG v1: local docs, keyword retrieval, cited (83 chunks, $0, no cloud)
   - `app/security_audit.py` — Security Auditor bot: hourly read-only checks, log-only, never fixes

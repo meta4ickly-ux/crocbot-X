@@ -25,7 +25,7 @@ bot**, and **every worker gets all three**:
 | Principle | What it means here |
 |---|---|
 | 1. Isolation | Each bot's worker runs in **its own container** (one compose service per bot, e.g. `worker-time-auditor`) and its own process. Bots share no filesystem, no memory, no credentials beyond the server-side `.env`. A bot that crashes cannot take another bot down. |
-| 2. Resource limits | Every worker is capped on **CPU / memory / disk**: compose `deploy.resources.limits` (api 1 CPU / 512M, workers 0.5 CPU / 256M), the systemd unit (`MemoryMax=512M`, `CPUQuota=100%`), plus in-code caps (engine timeout 300s, max 10 steps per turn, $5/user/day budget, disk-critical write pause at 90%). |
+| 2. Resource limits | Every worker is capped on **CPU / memory / disk**: compose `deploy.resources.limits` (api 1 CPU / 512M, workers 0.5 CPU / 256M), the systemd unit (`MemoryMax=512M`, `CPUQuota=100%`), plus in-code caps (engine timeout 120s, max 10 steps per turn, $5/user/day budget, disk-critical write pause at 90%). |
 | 3. Clean state | Every run starts from a **clean scratch state**: a fresh ephemeral workspace (`data/work/<run-id>-*/`, empty) created per run and **deleted when the run ends** (`loop.make_scratch_workdir` + `run_turn` finally-block). No leftover files, no leftover state leaking into the next run. |
 
 The deploy agent creates one compose service per bot from the
@@ -37,8 +37,8 @@ A Python FastAPI service (`backend/`) that owns the agent loop,
 the bot roster, approvals, durable runs, and the budget. It is built
 **on top of a cloud code CLI, agent-agnostic by design**: one
 `EngineAdapter` interface, interchangeable engines. In our case the
-default engine is **Muse**; **Codex CLI** and **Pi** are interchangeable
-engines behind the same interface.
+default engine is **Muse**; **Pi** is the coding engine behind the
+same interface (local model, no cloud account).
 
 ```
 browser / desktop UI (NOT built yet — see §9)
@@ -47,7 +47,7 @@ browser / desktop UI (NOT built yet — see §9)
 FastAPI  backend/app/main.py  (/health, /ready, /metrics, /api/v1/*)
         ├─ routers: chat (SSE), bots, approvals, media, metrics
         ├─ agent/loop.py      watch -> judge -> log -> rest
-        ├─ agent/engines.py   muse / xai / codex / pi / stub
+        ├─ agent/engines.py   muse / xai / pi / pocketpal / stub
         ├─ agent/guardrails.py  trust layer (review BEFORE action)
         ├─ agent/durable.py   Pi-Durable-style run journal
         ├─ agent/tools.py     read vs write tool registry
@@ -57,27 +57,22 @@ FastAPI  backend/app/main.py  (/health, /ready, /metrics, /api/v1/*)
         └─ db.py              SQLAlchemy: SQLite (dev) / Postgres (VPS)
 ```
 
-## 2. CLI research — Codex + Pi (verified, with gaps)
+## 2. CLI research — Pi (verified, with gaps)
 
-### Codex CLI — verified locally
+### Codex CLI — RETIRED (Dec 2026, "our code" Phase 1)
 
-- Installed here: **codex-cli 0.164.0-alpha.9** at
-  `/opt/hatch-image/bin/codex` (`codex --version`, `codex exec --help`).
-- Non-interactive mode: `codex exec --json <prompt>` — JSONL events
-  on stdout, progress on stderr, exits non-zero on error. Alias: `codex e`.
-- Resume: `codex exec resume --json <session-id> <prompt>` (or
-  `--last`); `codex exec fork` forks a session.
-- Sandbox (`-s`): `read-only` (default for exec), `workspace-write`,
-  `danger-full-access`. Approval policy (`-a`): `on-request`, `never`.
-  Headless default: approvals auto-cancel. `--full-auto` =
-  workspace-write + on-request.
-- **We never pass `--dangerously-bypass-approvals-and-sandbox` or
-  `--yolo`.** The backend always runs Codex `-s read-only -a never`,
-  in the run's ephemeral scratch workdir, with `--skip-git-repo-check`.
-- Sources: `developers.openai.com/codex/noninteractive/` (and
-  `/codex/security`), local `codex --help` / `codex exec --help`
-  output, and the `codex-rs/exec` behaviour documented at
-  developertoolkit.ai/en/codex/automate/non-interactive/.
+- The `codex` engine was retired: the OpenAI account/subscription
+  behind it was cut and coding turns go to the `pi` engine with a
+  local model instead. No turn routes to Codex any more.
+- The Codex CLI itself is Apache-2.0 and was NOT deleted
+  (`CodexEngine` stays in `engines.py`, unregistered, for the
+  record). Verified locally when it was live: codex-cli
+  0.164.0-alpha.9 at `/opt/hatch-image/bin/codex`,
+  `codex exec --json -s read-only -a never -C <workdir>
+  --skip-git-repo-check <prompt>`, resume with
+  `codex exec resume --json <session-id> <prompt>`. It was never
+  run with `--dangerously-bypass-approvals-and-sandbox` or `--yolo`.
+- Do not re-register it without a founder go.
 
 ### Pi — two different things, do not conflate them
 
@@ -107,8 +102,7 @@ FastAPI  backend/app/main.py  (/health, /ready, /metrics, /api/v1/*)
   Pi 1.5 with Agents SDK 0.33). Every model request and tool call
   becomes a small task that saves a checkpoint **before** the agent
   moves on. State lives in durable storage (SQLite tables prefixed
-  `pi_` in a Cloudflare Durable Object via `PiHarness`, or JSONL /
-  IndexedDB locally). After a crash, a new process opens the same
+  `pi_` locally, or JSONL / IndexedDB). After a crash, a new process opens the same
   storage and continues from the last checkpoint.
 - Completed steps reuse recorded results; interrupted steps run again.
   Restart limit (default **5**) ends a task that keeps crashing.
@@ -117,11 +111,16 @@ FastAPI  backend/app/main.py  (/health, /ready, /metrics, /api/v1/*)
   (`turn_limit` / `restart_limit`).
 - Streaming updates persist in batches (~1s; ~27x fewer SQLite
   transactions in Pi 1.5) — a crash can lose ~1s of streamed output.
-- **Gaps Pi Durable does NOT solve** (Cloudflare docs say so
+- **Gaps Pi Durable does NOT solve** (Pi Durable docs say so
   plainly): **no built-in tool approval step** — our guardrails sit
   on top of the journal. Pi 1.5 data cannot be read by Pi 1.4.
-- Sources: developers.cloudflare.com/agents/harnesses/pi/,
-  Agents SDK changelog 0.33.0 (Nov 2026), halmob.de Pi Durable explainer.
+- Sources: Pi Durable 1.5 changelog, Agents SDK changelog 0.33.0
+  (Nov 2026), halmob.de Pi Durable explainer.
+- **Decision (Dec 2026, "our code" Phase 1): Pi runs as a local
+  subprocess — the `pi` engine — never on Cloudflare. No Cloudflare
+  Durable Objects, no Cloudflare hosting for the agent runtime.**
+  The old note suggesting Pi in a Cloudflare Durable Object was
+  deleted so the dependency is not built by accident later.
 - Our port (`app/agent/durable.py`): same journal semantics in
   SQLite (`runs` / `run_steps`), restart limit 5, same stop reasons,
   same replay rule — completed replayable steps are re-used, never
@@ -129,15 +128,16 @@ FastAPI  backend/app/main.py  (/health, /ready, /metrics, /api/v1/*)
 
 ### Gaps / not verified
 
-- The exact Codex `--json` event schema varies by version; the
-  adapter parses JSONL generically (text carriers `message` / `text` /
-  `delta` / `output`, session ids, tool-call shapes) and ignores
-  unknown lines. Capture a real Codex run's JSONL before tightening
-  the parser.
 - The exact Pi `--mode json` event schema and which field carries the
   resume/session id: upstream integrators use the first `session.id`
   JSONL event. Must be captured from a real Pi run before wiring
   resume — Pi is not installed here, so this is unverified.
+  The Pi `--provider` / `--model` / `--offline` flags for the local
+  model are likewise from upstream docs and local-model guides, not
+  from a local run.
+- (Retired engine note: the Codex `--json` event schema varied by
+  version; the shared JSONL parser still handles those shapes
+  generically for the Pi events.)
 - No `muse` CLI binary exists on this machine (`which muse` finds
   nothing). The **Muse engine is the in-process orchestrator**,
   backed by the xAI Responses API when a key is set, otherwise the
@@ -186,13 +186,31 @@ metrics, handoffs (§9). The blueprint file itself is untouched.
 | `POST /api/v1/alerts/{id}/acknowledge` | Acknowledge an alert |
 
 Chat request: `{message, conversation_id?, bot_id?, engine?, model?,
-user_id?, use_rag?}`. `use_rag: true` answers from the local docs
+use_rag?}`. `use_rag: true` answers from the local docs
 (§6.3); doc-question phrases ("according to the docs", "in the
 readme", "local docs", …) auto-trigger it. Model is validated against the registry (§6) for
 xAI-backed engines only — retired slugs return 400, unknown slugs
 return 400. Other engines use their own models (PocketPal: a local
 GGUF id). Daily budget ($5 default,
 hard stop) returns 429 when exhausted. A paused bot returns 423.
+
+### 3.1 API auth (C-2, Dec 9, 2026 — pen-test fix)
+
+Every `/api/v1/*` route requires the token from `CROCBOT_API_TOKEN`
+(env-only, never committed): send `Authorization: Bearer <token>` or
+`X-Crocbot-Token`. Compared in constant time (`app/auth.py`). No
+token → 401; in prod (`CROCBOT_ENV=prod`) with no token configured
+at all → 503 fail-closed (local dev with no token stays open on
+loopback only). The authenticated identity is always `founder`: the
+daily budget (H-2) and approval decisions (H-1, `decided_by`) are
+keyed to it — the chat request has no `user_id` field any more and
+approvals take no `decided_by` in the body. The web UI prompts for
+the token once per session, keeps it in `sessionStorage`, and sends
+it as a Bearer header on every call. FastAPI docs (`/docs`,
+`/openapi.json`, `/redoc`) are off in prod unless
+`CROCBOT_ENABLE_DOCS=true`. `/health`, `/ready`, `/metrics`, `/`
+and `/ui/` stay public; `/ready` reports engine availability without
+probing the phone and never returns DB exception text.
 
 ## 4. Bot roster (from the Grok Bot reference image)
 
@@ -292,7 +310,7 @@ No key configured → the stub engine answers at $0 (dry-run).
 The registry check applies only to xAI-backed engines (`muse`,
 `xai`). Other engines use their own models, so
 `POST /api/v1/chat` does not reject a local GGUF id when
-`engine` is `pocketpal` (or `codex` / `pi` / `stub`).
+`engine` is `pocketpal` (or `pi` / `stub`).
 
 ### 6.1 PocketPal engine — offline local model on a phone
 
@@ -617,7 +635,7 @@ backend/
   app/security.py        secret redaction, SSRF allow-list, rate limiter
   app/db.py              SQLAlchemy models, engine, bot roster seed
   app/observability.py   JSON logs, cgroup stats, disk + crash-loop alerts
-  app/agent/engines.py   EngineAdapter: muse / xai / codex / pi / pocketpal / stub
+  app/agent/engines.py   EngineAdapter: muse / xai / pi / pocketpal / stub (codex retired, unregistered)
   app/agent/loop.py      watch -> judge -> log -> rest + ephemeral scratch
   app/agent/durable.py   Pi-Durable-style run journal + resume/continue
   app/agent/guardrails.py  trust layer: review BEFORE action, founder-only

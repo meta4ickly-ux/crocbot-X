@@ -12,10 +12,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from ..auth import require_auth
 from ..db import Bot, get_db, list_bots
 from ..memory import NOTE_KINDS, append_memory_note, export_memory, read_memory
 
-router = APIRouter(prefix="/api/v1/bots", tags=["bots"])
+router = APIRouter(
+    prefix="/api/v1/bots", tags=["bots"],
+    dependencies=[Depends(require_auth)],
+)
 
 
 class BotCreate(BaseModel):
@@ -64,8 +68,11 @@ def _out(bot: Bot) -> dict:
 
 
 @router.get("")
-def get_bots(include_hidden: bool = False, db: Session = Depends(get_db)):
-    return [_out(b) for b in list_bots(db, include_hidden=include_hidden)]
+def get_bots(include_hidden: bool = False, limit: int = 50, offset: int = 0,
+             db: Session = Depends(get_db)):
+    limit = max(1, min(limit, 200))
+    offset = max(0, offset)
+    return [_out(b) for b in list_bots(db, include_hidden=include_hidden)][offset:offset + limit]
 
 
 @router.get("/{bot_id}")

@@ -72,8 +72,7 @@
           <option value="stub">stub ($0 dry-run)</option>
           <option value="muse" selected>muse</option>
           <option value="pocketpal">pocketpal (Razr Qwen 3B)</option>
-          <option value="codex">codex</option>
-          <option value="pi">pi</option>
+          <option value="pi">pi (local model)</option>
           <option value="xai">xai</option>
         </select>
       </label>
@@ -128,7 +127,9 @@
     <h2>About this UI</h2>
     <div class="card"><small>
       Real chat UI — it calls this backend, same origin, no build step.
-      Bots: <code>GET /api/v1/bots</code> · Chat (SSE):
+      Auth: the API token (CROCBOT_API_TOKEN) is asked once per session
+      and sent as an Authorization header on every call; it lives in
+      sessionStorage only. Bots: <code>GET /api/v1/bots</code> · Chat (SSE):
       <code>POST /api/v1/chat</code> · Approvals:
       <code>GET /api/v1/approvals</code> · Handoffs:
       <code>POST /api/v1/handoffs</code> · Memory:
@@ -143,6 +144,30 @@
 (function(){
   "use strict";
   var api = "";  // same origin — the backend serves this page at /ui/
+  // Auth (C-2): the API token is asked once per browser session and
+  // kept in sessionStorage (cleared when the tab closes — never
+  // localStorage, so a stored token does not outlive the session).
+  // It is sent as `Authorization: Bearer <token>` on every API call.
+  // Set CROCBOT_API_TOKEN in the server .env first; in local dev
+  // with no token set, leave the prompt empty.
+  var apiToken = sessionStorage.getItem("crocbot_api_token") || "";
+  function ensureToken(){
+    if (apiToken) return true;
+    var t = window.prompt("Crocbot API token (CROCBOT_API_TOKEN from the server .env).\nLeave empty for local dev with no token set:");
+    if (t === null) return false;  // user cancelled
+    apiToken = (t || "").trim();
+    if (apiToken) sessionStorage.setItem("crocbot_api_token", apiToken);
+    return true;
+  }
+  function authHeaders(extra){
+    var h = extra || {};
+    if (apiToken) h["Authorization"] = "Bearer " + apiToken;
+    return h;
+  }
+  function clearToken(){
+    apiToken = "";
+    sessionStorage.removeItem("crocbot_api_token");
+  }
   var selectedBot = null;
   var conversationId = null;
   var logEl = document.getElementById("log");
@@ -156,7 +181,8 @@
   }
   function setStatus(t){ statusEl.textContent = t; }
   async function jget(path){
-    var r = await fetch(api + path);
+    var r = await fetch(api + path, {headers: authHeaders()});
+    if (r.status === 401){ clearToken(); throw new Error(path + " -> HTTP 401 (API token needed — reload and enter it)"); }
     if (!r.ok) throw new Error(path + " -> HTTP " + r.status);
     return r.json();
   }
@@ -205,7 +231,7 @@
     var task = document.getElementById("handoff-task").value.trim();
     if (!selectedBot || !to || !task){ addMsg("sys", "Pick a bot, a target, and a task first."); return; }
     var r = await fetch(api + "/api/v1/handoffs", {method: "POST",
-      headers: {"Content-Type": "application/json"},
+      headers: authHeaders({"Content-Type": "application/json"}),
       body: JSON.stringify({from_bot_id: selectedBot.id, to_bot_id: to, task: task})});
     if (!r.ok){ addMsg("sys", "Handoff failed: HTTP " + r.status); return; }
     document.getElementById("handoff-task").value = "";
@@ -230,9 +256,11 @@
     });
   }
   async function decide(id, action){
+    // H-1: decided_by comes from the authenticated session server-side;
+    // the UI no longer sends an identity in the body.
     var r = await fetch(api + "/api/v1/approvals/" + id + "/" + action, {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({decided_by: "founder"})});
+      method: "POST", headers: authHeaders({"Content-Type": "application/json"}),
+      body: "{}"});
     if (!r.ok){ addMsg("sys", "Approval " + action + " failed: HTTP " + r.status); return; }
     addMsg("sys", "Approval " + id + " " + action + "d. Resume the run to continue it.");
     loadApprovals();
@@ -269,7 +297,8 @@
     if (selectedBot) body.bot_id = selectedBot.id;
     if (conversationId) body.conversation_id = conversationId;
     var r = await fetch(api + "/api/v1/chat", {method: "POST",
-      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+      headers: authHeaders({"Content-Type": "application/json"}), body: JSON.stringify(body)});
+    if (r.status === 401){ clearToken(); bubble.textContent = "Error HTTP 401: API token needed — reload the page and enter it."; return; }
     if (!r.ok){
       var detail = ""; try { detail = (await r.json()).detail || ""; } catch(e){}
       bubble.textContent = "Error HTTP " + r.status + (detail ? ": " + detail : "");
@@ -328,7 +357,7 @@
     var note = document.getElementById("memory-note").value.trim();
     if (!note) return;
     var r = await fetch(api + "/api/v1/bots/" + selectedBot.id + "/memory", {method: "POST",
-      headers: {"Content-Type": "application/json"},
+      headers: authHeaders({"Content-Type": "application/json"}),
       body: JSON.stringify({note: note, kind: "note"})});
     if (!r.ok){ addMsg("sys", "Save note failed: HTTP " + r.status); return; }
     document.getElementById("memory-note").value = "";
@@ -336,7 +365,7 @@
   });
   document.getElementById("memory-export").addEventListener("click", async function(){
     if (!selectedBot) return;
-    var r = await fetch(api + "/api/v1/bots/" + selectedBot.id + "/memory/export", {method: "POST"});
+    var r = await fetch(api + "/api/v1/bots/" + selectedBot.id + "/memory/export", {method: "POST", headers: authHeaders()});
     if (!r.ok){ addMsg("sys", "Export failed: HTTP " + r.status); return; }
     loadMemory();
   });
@@ -364,7 +393,7 @@
   });
   document.getElementById("rag-ingest").addEventListener("click", async function(){
     var box = document.getElementById("rag-results");
-    var r = await fetch(api + "/api/v1/rag/ingest", {method: "POST"});
+    var r = await fetch(api + "/api/v1/rag/ingest", {method: "POST", headers: authHeaders()});
     if (!r.ok){ box.textContent = "Re-index failed: HTTP " + r.status; return; }
     var res = await r.json();
     box.textContent = "Indexed " + res.chunks + " chunks from " + res.files.join(", ") + ".";
@@ -372,6 +401,7 @@
 
   (async function init(){
     try {
+      ensureToken();  // prompt once per session when no token is stored
       var h = await jget("/health");
       setStatus("Backend " + h.status + " · " + window.location.origin + " · UI served from /ui/");
       await loadBots(); await loadApprovals(); await loadHealth();

@@ -1,9 +1,9 @@
 """Approvals router: approve / deny a pending write tool call.
 
 Trust layer (see app/agent/guardrails.py):
-- Only the founder may decide. Pass {"decided_by": "founder"}; any
-  other identity — including a bot id — is refused with 403. No bot
-  self-approval, ever.
+- Only the founder may decide. ``decided_by`` comes from the
+  authenticated session (H-1, app/auth.py) — never from the request
+  body. No bot self-approval, ever.
 - Timeout fails closed: a pending approval past expires_at is expired
   on read, and the run that waits on it stays paused; the action
   never runs.
@@ -12,17 +12,16 @@ Trust layer (see app/agent/guardrails.py):
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..agent import guardrails
+from ..auth import require_auth
 from ..db import Approval, get_db
 
-router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
-
-
-class DecideBody(BaseModel):
-    decided_by: str = "founder"
+router = APIRouter(
+    prefix="/api/v1/approvals", tags=["approvals"],
+    dependencies=[Depends(require_auth)],
+)
 
 
 def _out(approval: Approval) -> dict:
@@ -36,12 +35,15 @@ def _out(approval: Approval) -> dict:
 
 
 @router.get("")
-def list_approvals(status: str | None = None, db: Session = Depends(get_db)):
+def list_approvals(status: str | None = None, limit: int = 50, offset: int = 0,
+                   db: Session = Depends(get_db)):
     guardrails.expire_pending(db)
+    limit = max(1, min(limit, 200))
+    offset = max(0, offset)
     query = db.query(Approval).order_by(Approval.created_at.desc())
     if status:
         query = query.filter(Approval.status == status)
-    return [_out(a) for a in query.all()]
+    return [_out(a) for a in query.limit(limit).offset(offset).all()]
 
 
 @router.get("/{approval_id}")
@@ -53,10 +55,10 @@ def get_approval(approval_id: str, db: Session = Depends(get_db)):
     return _out(approval)
 
 
-def _decide(approval_id: str, decision: str, body: DecideBody, db: Session) -> dict:
+def _decide(approval_id: str, decision: str, decided_by: str, db: Session) -> dict:
     try:
         approval = guardrails.decide_review(
-            db, approval_id, decision, decided_by=body.decided_by)
+            db, approval_id, decision, decided_by=decided_by)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
@@ -66,21 +68,28 @@ def _decide(approval_id: str, decision: str, body: DecideBody, db: Session) -> d
 
 
 @router.post("/{approval_id}/approve")
-def approve(approval_id: str, body: DecideBody = DecideBody(), db: Session = Depends(get_db)):
-    return _decide(approval_id, "approved", body, db)
+def approve(approval_id: str, db: Session = Depends(get_db),
+            identity: str = Depends(require_auth)):
+    return _decide(approval_id, "approved", identity, db)
 
 
 @router.post("/{approval_id}/deny")
-def deny(approval_id: str, body: DecideBody = DecideBody(), db: Session = Depends(get_db)):
-    return _decide(approval_id, "denied", body, db)
+def deny(approval_id: str, db: Session = Depends(get_db),
+         identity: str = Depends(require_auth)):
+    return _decide(approval_id, "denied", identity, db)
 
 
 @router.get("/audit/log")
-def audit_log(db: Session = Depends(get_db)):
+def audit_log(limit: int = 50, offset: int = 0, db: Session = Depends(get_db)):
     """Full review audit trail: every request and decision."""
     from ..db import ReviewAudit
 
-    rows = db.query(ReviewAudit).order_by(ReviewAudit.created_at.desc()).limit(200).all()
+    limit = max(1, min(limit, 200))
+    offset = max(0, offset)
+    rows = (
+        db.query(ReviewAudit).order_by(ReviewAudit.created_at.desc())
+        .limit(limit).offset(offset).all()
+    )
     return [
         {"id": r.id, "approval_id": r.approval_id, "run_id": r.run_id,
          "bot_id": r.bot_id, "action": r.action, "target": r.target,

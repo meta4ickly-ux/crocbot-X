@@ -1,15 +1,33 @@
 # Caddyfile — Caddy is the only public entry point.
 # CROCBOT_DOMAIN, CROCBOT_USER and CROCBOT_AUTH_HASH come from .env
 # via the caddy service env_file in docker-compose.yml.
-# http:// prefix = serve HTTP on an IP without TLS. A real domain
-# without the http:// prefix gets automatic TLS from Caddy.
+# The bare domain (no http:// prefix) gets automatic TLS from Caddy;
+# plain HTTP is redirected to HTTPS, and HSTS is sent on every
+# response. The http:// block below is only the redirect — nothing is
+# served over plain HTTP (C-1).
 # Generate the hash on the VPS (never in chat):
 #   docker run --rm caddy:2-alpine caddy hash-password --plaintext 'your-password'
 # then put the $2a$... output in .env as CROCBOT_AUTH_HASH.
+# CROCBOT_DOMAIN must be a real domain (e.g. llamaxia.xyz — never
+# llamaxia.com, which is taken); set it in the VPS .env.
 
-http://{$CROCBOT_DOMAIN} {
+{$CROCBOT_DOMAIN} {
+    header Strict-Transport-Security "max-age=31536000; includeSubDomains"
     basicauth * {
         {$CROCBOT_USER} {$CROCBOT_AUTH_HASH}
     }
+    # JSON access log, for the Security Auditor's failed-auth check
+    # (CROCBOT_CADDY_LOG_PATH) and the fail2ban Caddy jail (L-14).
+    log {
+        output file /var/log/caddy/access.log {
+            roll_size 10MB
+            roll_keep 5
+        }
+        format json
+    }
     reverse_proxy api:8000
+}
+
+http://{$CROCBOT_DOMAIN} {
+    redir https://{host}{uri} permanent
 }

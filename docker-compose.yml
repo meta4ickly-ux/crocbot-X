@@ -3,11 +3,33 @@
 #   cp .env.example .env   # fill on the server, chmod 600
 #   docker compose up -d --build
 # Caddy is the only public entry (80/443). Postgres/Redis are NOT
-# host-exposed. Set CROCBOT_DOMAIN in .env (e.g. chat.example.com).
+# host-exposed. Set CROCBOT_DOMAIN in .env (e.g. llamaxia.xyz — never
+# .com) and CROCBOT_API_TOKEN (C-2) before starting anything.
+#
+# Images are pinned by digest (M-16/L-18) — digests resolved Dec 9,
+# 2026 from the Docker Hub / GHCR registries; a digest pins the exact
+# image, a floating tag does not. To upgrade, resolve the new digest
+# for the tag and update it here — never unpin to a bare tag.
+# Registries ("our code" Phase 1, Dec 2026): images are pulled from
+# GHCR wherever a verified GHCR path exists — verified against the
+# GHCR registry (tags API) before switching, never guessed.
+#   MOVED: searxng/searxng -> ghcr.io/searxng/searxng:latest (verified)
+#   STILL ON DOCKER HUB — no verified GHCR equivalent found, left
+#   as-is on purpose; mirror to a self-hosted registry / GHCR org
+#   namespace before switching (do NOT invent a ghcr.io path):
+#     caddy:2-alpine (official image is Docker Hub only — upstream
+#       caddy-docker pushes to Docker Hub via bashbrew, no GHCR)
+#     pgvector/pgvector:pg16 (Docker Hub only; no GHCR push in
+#       upstream build workflow)
+#     redis:7-alpine (official image, Docker Hub only)
+#     ollama/ollama:latest (upstream release workflow pushes to its
+#       Docker Hub repo; no GHCR path verified)
+#     python:3.12-slim in backend/Dockerfile (official image,
+#       Docker Hub only)
 
 services:
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     env_file: .env
     ports:
       - "80:80"
@@ -16,8 +38,17 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+      - caddy_logs:/var/log/caddy
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    healthcheck:
+      # Caddy admin API on localhost:2019 — proves Caddy is up
+      # without needing auth (the public /health is behind basic_auth).
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2019/config/ >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
   api:
@@ -29,6 +60,7 @@ services:
       DATABASE_URL: postgresql+psycopg://crocbot:${POSTGRES_PASSWORD}@postgres:5432/crocbot
       REDIS_URL: redis://redis:6379/0
       CROCBOT_HOST: 0.0.0.0
+      CROCBOT_ENV: prod
     volumes:
       - crocbot_data:/app/data
     depends_on:
@@ -36,6 +68,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     # Resource limits (architecture principle #2). Tune per VPS size.
     deploy:
       resources:
@@ -70,11 +108,24 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.agent.worker_healthcheck"]
+      interval: 60s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     restart: unless-stopped
 
   # Hourly Security Auditor — read-only checks, log-only, never fixes.
   # Runs the audit module directly (no LLM turn). Not deployed yet:
   # the deploy agent starts this service on the VPS.
+  # L-16: the auditor checks the HOST, so the host's /proc is mounted
+  # read-only at /host/proc (CROCBOT_PROC_DIR) and the server .env is
+  # bind-mounted read-only at /app/.env (for the env_permissions
+  # check). The Caddy access log is shared via the caddy_logs volume
+  # (CROCBOT_CADDY_LOG_PATH) for the failed-auth check.
   worker-security-auditor:
     build:
       context: .
@@ -84,8 +135,13 @@ services:
       DATABASE_URL: postgresql+psycopg://crocbot:${POSTGRES_PASSWORD}@postgres:5432/crocbot
       CROCBOT_DOMAIN: ${CROCBOT_DOMAIN}
       CROCBOT_API_URL: http://api:8000
+      CROCBOT_PROC_DIR: /host/proc
+      CROCBOT_CADDY_LOG_PATH: /var/log/caddy/access.log
     volumes:
       - crocbot_data:/app/data
+      - /proc:/host/proc:ro
+      - ./.env:/app/.env:ro
+      - caddy_logs:/var/log/caddy:ro
     command: ["python", "-m", "app.agent.worker", "--bot", "security-auditor", "--interval-s", "3600"]
     deploy:
       resources:
@@ -95,6 +151,14 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.agent.worker_healthcheck"]
+      interval: 60s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     restart: unless-stopped
 
   worker:
@@ -117,10 +181,18 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.agent.worker_healthcheck"]
+      interval: 60s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     restart: "no"
 
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     environment:
       POSTGRES_USER: crocbot
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -135,12 +207,14 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}"]
     volumes:
       - redisdata:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      # L-10: the password comes from the REDISCLI_AUTH env var, never
+      # from argv (redis-cli -a shows the password in the process list).
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${REDIS_PASSWORD} redis-cli ping"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -151,14 +225,14 @@ services:
   #   docker compose --profile local-llm up -d   (GPU VPS only)
   searxng:
     profiles: ["local-search"]
-    image: searxng/searxng:latest
+    image: ghcr.io/searxng/searxng:latest@sha256:649ac027b32c7175cd21f7dfb52d2aac208a4366d8fdb5df9861320b8c377581  # GHCR-verified (Dec 2026); was searxng/searxng on Docker Hub
     environment:
       SEARXNG_BASE_URL: http://searxng:8080/
     restart: unless-stopped
 
   ollama:
     profiles: ["local-llm"]
-    image: ollama/ollama:latest
+    image: ollama/ollama:latest@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd
     volumes:
       - ollama_data:/root/.ollama
     restart: unless-stopped
@@ -166,6 +240,7 @@ services:
 volumes:
   caddy_data:
   caddy_config:
+  caddy_logs:
   crocbot_data:
   pgdata:
   redisdata:

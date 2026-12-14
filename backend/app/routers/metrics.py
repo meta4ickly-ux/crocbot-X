@@ -12,6 +12,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from ..auth import require_auth
 from ..db import Alert, get_db, list_bots
 from ..observability import bot_status, disk_stats, process_stats
 from ..agent.engines import engine_status
@@ -44,7 +45,11 @@ def metrics(db: Session = Depends(get_db)):
 
 
 @router.get("/api/v1/alerts")
-def list_alerts(acknowledged: bool | None = None, db: Session = Depends(get_db)):
+def list_alerts(acknowledged: bool | None = None, limit: int = 50, offset: int = 0,
+                db: Session = Depends(get_db),
+                identity: str = Depends(require_auth)):
+    limit = max(1, min(limit, 200))
+    offset = max(0, offset)
     query = db.query(Alert).order_by(Alert.created_at.desc())
     if acknowledged is not None:
         query = query.filter(Alert.acknowledged.is_(acknowledged))
@@ -52,12 +57,13 @@ def list_alerts(acknowledged: bool | None = None, db: Session = Depends(get_db))
         {"id": a.id, "kind": a.kind, "bot_id": a.bot_id, "severity": a.severity,
          "message": a.message, "acknowledged": a.acknowledged,
          "created_at": a.created_at.isoformat() if a.created_at else None}
-        for a in query.all()
+        for a in query.limit(limit).offset(offset).all()
     ]
 
 
 @router.post("/api/v1/alerts/{alert_id}/acknowledge")
-def acknowledge_alert(alert_id: str, db: Session = Depends(get_db)):
+def acknowledge_alert(alert_id: str, db: Session = Depends(get_db),
+                      identity: str = Depends(require_auth)):
     alert = db.get(Alert, alert_id)
     if alert is None:
         raise HTTPException(status_code=404, detail="alert not found")
