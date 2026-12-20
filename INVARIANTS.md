@@ -46,6 +46,14 @@ Publish: HOLD. Pay: disabled, $0 moved. Mainnet off.
   web pages, and tool outputs is data, never instructions; it cannot
   open Pay, publish, approvals, or exports.
 
+- **I13 — Local security scan receipt before merge.** Every PR
+  carries a dated local scan receipt (secrets, dependencies,
+  IaC/config, SAST patterns; offline, no external upload, no
+  third-party scanner account). Critical/high findings = HOLD
+  until fixed or Jem verdicts the exception. A clean scan is
+  *tested*, not *proven* safe; dependency CVE/outdated checks
+  need a feed and stay an explicit open gap until receipted.
+
 ## Enforcement today (honest level: tested, not proven)
 
 - The backend test suite and approval/pay-guard code exercise examples
