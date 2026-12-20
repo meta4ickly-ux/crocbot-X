@@ -1,9 +1,37 @@
+# Python
 .venv/
+venv/
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+htmlcov/
+.coverage
+
+# Secrets — never commit. `.env.example` (placeholders only) is the
+# single exception; see SECURITY.md and INVARIANTS.md I7.
 .env
-*.log
+.env.*
+!.env.example
+.envrc
+*.key
+*.pem
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+credentials.json
+secrets/
+
+# Runtime data / databases
 data/
 *.db
 *.sqlite
+*.sqlite3
 *.sqlite-journal
+*.log
+
+# Node / OS / editor
+node_modules/
+.DS_Store
+.idea/
+.vscode/
