@@ -68,3 +68,23 @@ python3 -m crocbot_x --dry-run
 
 ## License
 MIT — see LICENSE.
+
+## Status, ENDS, and house rules
+
+Publish: HOLD. Pay: OFF. This bot must not send, publish, or spend
+without the owner's exact go; that hold is a feature, not a bug.
+
+- **Creators first.** Creators keep their name, credit, and ownership.
+  Credit is recorded before any distribution.
+- **Receipts before claims.** Capabilities are claimed only where a
+  test or dated log receipt exists in this repo. No receipt, no claim.
+- **Dual cannon (Twin Cannon):** Jev = evil/build lane, Pikachu =
+  good/counter-check lane, Jem = pilot and only verdict. Jev builds;
+  Pikachu independently re-reads the same receipts. Both cannons must
+  state the same facts, the same holds, and the same next step before
+  anything moves. If they disagree, everything holds — publish HOLD,
+  Pay OFF — until Jem decides. Neither cannon is Judge/Pay.
+- Current state: see `STATUS.md`. End states required before any
+  public move: see `ENDS.md`.
+- No secrets, private, family, or financial information belongs in
+  this repository. Tokens and credentials never enter the tree.
