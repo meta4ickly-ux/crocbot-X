@@ -54,10 +54,19 @@ Publish: HOLD. Pay: disabled, $0 moved. Mainnet off.
   *tested*, not *proven* safe; dependency CVE/outdated checks
   need a feed and stay an explicit open gap until receipted.
 
+- **I14 — Exact legal/money text never shrinks.** Compression
+  (token diet) applies only to non-exact spans. Money amounts,
+  rates, invoice/contract/account numbers, money/legal dates, and
+  legal-clause sentences are segmented out before compression,
+  reinserted verbatim, and verified by SHA-256 manifest; any
+  altered/dropped span refuses the output. One wrong invoice or
+  contract number outweighs any token saving — exact text is the
+  trust core, compression is the wrapper around it.
+
 ## Enforcement today (honest level: tested, not proven)
 
 - The backend test suite and approval/pay-guard code exercise examples
-  of I1–I12; they do not prove them for all inputs.
+  of I1–I14; they do not prove them for all inputs.
 - CI (`.github/workflows/ci.yml`) runs the suite on push/PR with
   read-only permissions and no secrets.
 - Property tests (stdlib fuzz seeds / hypothesis-style) for the pay
