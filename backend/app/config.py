@@ -68,6 +68,19 @@ class Settings:
         default_factory=lambda: os.environ.get("POCKETPAL_API_KEY", "")
     )
 
+    # Ollama seat (OpenAI-compatible /v1 + native /api/tags on 11434).
+    # Distinct from PocketPal: phones are the live local seat today;
+    # Ollama is design/mock-proven only until a named seat returns a
+    # live receipt. No key. Local/tailnet bind only, never public.
+    ollama_base_url: str = field(
+        default_factory=lambda: os.environ.get(
+            "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"
+        )
+    )
+    ollama_model: str = field(
+        default_factory=lambda: os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
+    )
+
     # Database: SQLite file by default (local dev). Postgres on the VPS
     # via DATABASE_URL=postgresql+psycopg://user:pass@postgres:5432/crocbot
     database_url: str = field(

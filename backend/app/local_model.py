@@ -17,11 +17,81 @@ Safety, from "Local AI Agents In 26 Minutes" (M-NTwkM3VwM):
 from __future__ import annotations
 
 import json
+import os
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_MODEL = "qwen2.5:3b"
+# "ollama" = docker-compose service name (profile local-llm, no
+# published ports) — reachable only inside the compose network.
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "ollama"}
+
+
+def is_local_url(base_url):
+    """Parsed-host gate: loopback / compose service / Tailscale 100.x
+    only. Prefix lookalikes (127.0.0.1.evil.example) are refused."""
+    try:
+        parts = urllib.parse.urlparse(base_url or "")
+        host = parts.hostname or ""
+    except ValueError:
+        return False
+    if parts.scheme != "http" or parts.username or parts.password:
+        return False
+    if host in _LOCAL_HOSTS:
+        return True
+    octets = host.split(".")
+    return (len(octets) == 4 and octets[0] == "100"
+            and all(o.isdigit() and 0 <= int(o) <= 255 for o in octets))
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # a local seat must never bounce us elsewhere
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def resolve_base_url(explicit=None):
+    """Env switch, explicit wins: OLLAMA_BASE_URL > POCKETPAL_BASE_URL >
+    Ollama default. The two seats stay distinct in config; this only
+    picks which local endpoint the thin client talks to."""
+    return (explicit or os.environ.get("OLLAMA_BASE_URL")
+            or os.environ.get("POCKETPAL_BASE_URL") or DEFAULT_BASE_URL)
+
+
+def resolve_model(explicit=None):
+    return (explicit or os.environ.get("OLLAMA_MODEL")
+            or os.environ.get("POCKETPAL_MODEL") or DEFAULT_MODEL)
+
+
+def probe_tags(base_url=None, timeout_s=5):
+    """GET Ollama-native /api/tags (root = base_url minus trailing /v1).
+
+    Live probe, explicit call only. Returns model names + elapsed_ms,
+    or the rule-based fallback dict — never raises, never cloud."""
+    base_url = resolve_base_url(base_url)
+    if not is_local_url(base_url):
+        return {"ok": False, "live": True,
+                "error": "base_url must be a local or Tailscale address, not a public endpoint"}
+    root = base_url.rstrip("/")
+    if root.endswith("/v1"):
+        root = root[:-3]
+    started = time.monotonic()
+    try:
+        with _OPENER.open(root + "/api/tags", timeout=timeout_s) as resp:
+            body = json.loads(resp.read())
+        names = [m.get("name") for m in body.get("models", []) if m.get("name")]
+        return {"ok": True, "live": True, "base_url": base_url, "models": names,
+                "elapsed_ms": round((time.monotonic() - started) * 1000)}
+    except Exception as exc:  # noqa: BLE001 — honest fallback, never fake
+        return {**fallback_reply(
+            f"Ollama /api/tags not reachable at {root} "
+            f"({type(exc).__name__}: {exc}); no cloud call attempted"),
+            "live": True, "base_url": base_url}
 
 # Model sizes (billions of params), tag-implied: the Ollama tag carries the
 # size (qwen2.5:3b = 3B). Same list as Rogue hardware_fit.py — keep in sync.
@@ -97,7 +167,7 @@ def check(base_url=DEFAULT_BASE_URL, model=DEFAULT_MODEL, live=False, timeout_s=
     server is not running / no model is loaded, returns a fallback dict
     (ok False, fallback "rule-based") instead of raising or faking a pass.
     """
-    if not base_url.startswith(("http://127.0.0.1", "http://localhost", "http://100.")):
+    if not is_local_url(base_url):
         return {"ok": False, "live": live,
                 "error": "base_url must be a local or Tailscale address, not a public endpoint"}
     if not model:
@@ -121,11 +191,20 @@ def check(base_url=DEFAULT_BASE_URL, model=DEFAULT_MODEL, live=False, timeout_s=
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
         method="POST")
+    started = time.monotonic()
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with _OPENER.open(req, timeout=timeout_s) as resp:
             body = json.loads(resp.read())
         text = body["choices"][0]["message"]["content"]
-        return {"ok": True, "live": True, "base_url": base_url, "model": model, "reply": text}
+        elapsed_ms = round((time.monotonic() - started) * 1000)
+        usage = body.get("usage") or {}
+        out = {"ok": True, "live": True, "base_url": base_url, "model": model,
+               "model_returned": body.get("model"), "reply": text,
+               "elapsed_ms": elapsed_ms, "usage": usage}
+        done = usage.get("completion_tokens")
+        if done and elapsed_ms:
+            out["tok_per_s"] = round(done / (elapsed_ms / 1000), 1)
+        return out
     except (ConnectionRefusedError, urllib.error.URLError) as exc:  # noqa: BLE001
         # Server not running, or no model loaded behind it. Say so plainly
         # and hand the caller the rule-based fallback — never fake a reply.
@@ -135,5 +214,5 @@ def check(base_url=DEFAULT_BASE_URL, model=DEFAULT_MODEL, live=False, timeout_s=
             f"or PocketPal first; no cloud call attempted"),
             "live": True, "base_url": base_url, "model": model}
     except Exception as exc:  # noqa: BLE001 — report, never raise, never fake a pass
-        return {"ok": False, "live": True, "base_url": base_url, "model": model,
-                "error": f"{type(exc).__name__}: {exc}"}
+        return {**fallback_reply(f"{type(exc).__name__}: {exc}; no cloud call attempted"),
+                "live": True, "base_url": base_url, "model": model}
