@@ -22,11 +22,14 @@ _STARTED = time.monotonic()
 
 
 @router.get("/metrics")
-def metrics(db: Session = Depends(get_db)):
+def metrics(db: Session = Depends(get_db), identity: str = Depends(require_auth)):
     bots = list_bots(db, include_hidden=True)
+    from sqlalchemy import case, func
+    sev = case((Alert.severity == "critical", 0), (Alert.severity == "warn", 1), else_=2)
+    unacked_total = db.query(func.count(Alert.id)).filter(Alert.acknowledged.is_(False)).scalar() or 0
     alerts = (
         db.query(Alert).filter(Alert.acknowledged.is_(False))
-        .order_by(Alert.created_at.desc()).limit(20).all()
+        .order_by(sev, Alert.created_at.desc(), Alert.id.desc()).limit(50).all()
     )
     return {
         "service": "crocbot-x",
@@ -35,6 +38,8 @@ def metrics(db: Session = Depends(get_db)):
         "disk": disk_stats(),
         "bots": [bot_status(db, b) for b in bots],
         "engines": engine_status(),
+        "alerts_total_unacked": unacked_total,
+        "alerts_truncated": unacked_total > len(alerts),
         "alerts": [
             {"id": a.id, "kind": a.kind, "bot_id": a.bot_id, "severity": a.severity,
              "message": a.message,
@@ -50,7 +55,9 @@ def list_alerts(acknowledged: bool | None = None, limit: int = 50, offset: int =
                 identity: str = Depends(require_auth)):
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
-    query = db.query(Alert).order_by(Alert.created_at.desc())
+    from sqlalchemy import case
+    sev = case((Alert.severity == "critical", 0), (Alert.severity == "warn", 1), else_=2)
+    query = db.query(Alert).order_by(Alert.acknowledged.asc(), sev, Alert.created_at.desc(), Alert.id.desc())
     if acknowledged is not None:
         query = query.filter(Alert.acknowledged.is_(acknowledged))
     return [

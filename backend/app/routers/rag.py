@@ -32,6 +32,7 @@ def ingest_endpoint(db: Session = Depends(get_db)):
 
 @router.get("/search")
 def search_endpoint(q: str = "", limit: int = 5, db: Session = Depends(get_db)):
+    q = q[:500]
     """Search the local docs. ``q`` is required; nonsense queries
     honestly return zero results instead of an invented answer."""
     if not q.strip():

@@ -56,6 +56,8 @@ def _fail_fast_on_empty_db_password() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    for warning in getattr(settings, 'posture_warnings', []):
+        log_event(logger, 'warning', 'unsafe prod posture', detail=warning)
     _fail_fast_on_empty_db_password()
     init_db()
     db = SessionLocal()
@@ -66,7 +68,10 @@ async def lifespan(app: FastAPI):
     yield
 
 
-_docs_enabled = settings.env.strip().lower() != "prod" or settings.enable_docs
+_docs_enabled = settings.enable_docs or (
+    settings.env.strip().lower() in ("dev", "test")
+    and settings.allow_insecure_dev_auth
+)
 app = FastAPI(
     title="Crocbot X", version="0.3.0", lifespan=lifespan,
     docs_url="/docs" if _docs_enabled else None,
@@ -78,7 +83,7 @@ app.add_middleware(
     allow_origins=settings.allowed_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_headers=["Content-Type", "Authorization", "X-Crocbot-Token", "Idempotency-Key"],
 )
 app.include_router(chat.router)
 app.include_router(security_audit.router)
@@ -86,6 +91,7 @@ app.include_router(bots.router)
 app.include_router(handoffs.router)
 app.include_router(approvals.router)
 app.include_router(media.router)
+app.include_router(media.ws_router)
 app.include_router(metrics.router)
 app.include_router(rag.router)
 
@@ -96,6 +102,62 @@ app.include_router(rag.router)
 _WEB_DIR = Path(__file__).resolve().parents[2] / "web"
 if _WEB_DIR.is_dir():
     app.mount("/ui", StaticFiles(directory=str(_WEB_DIR), html=True), name="ui")
+
+
+def _is_trusted_proxy(host: str) -> bool:
+    """ZD-011: XFF honoured only from an explicitly configured proxy
+    IP/CIDR (CROCBOT_TRUSTED_PROXIES) or loopback in explicit dev.
+    A merely-private client (LAN/container peer) is NOT trusted."""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    for entry in settings.trusted_proxies:
+        try:
+            if addr in ipaddress.ip_network(entry, strict=False):
+                return True
+        except ValueError:
+            continue
+    return addr.is_loopback and settings.env in ("dev", "test")
+
+
+def _rate_limit_key(request: Request) -> str:
+    host = request.client.host if request.client else "unknown"
+    if _is_trusted_proxy(host):
+        forwarded = request.headers.get("x-forwarded-for") or ""
+        first = forwarded.split(",")[0].strip()[:64]
+        try:
+            return str(ipaddress.ip_address(first))
+        except ValueError:
+            pass
+    return host
+
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    # M-11: the limit applies to every route that does work or exposes
+    # data — all /api/v1/*, /ready (DB check) and /metrics — keyed per
+    # real client (X-Forwarded-For from Caddy only — see
+    # _is_trusted_proxy). Three no-cost, no-data routes are exempt:
+    # /health (liveness — Docker HEALTHCHECK and the Security Auditor
+    # poll it, and a 429 there would falsely mark the service down),
+    # / (a constant service banner) and /ui/* (static files).
+    path = request.url.path
+    if request.method == "OPTIONS":
+        return await call_next(request)  # CORS preflight (ZD-865)
+    # Body cap (ZD-161/128): refuse oversized payloads before parsing.
+    length = request.headers.get("content-length") or ""
+    if length.isdigit() and int(length) > 262144:
+        return JSONResponse(status_code=413, content={"detail": "request body too large"})
+    if path not in ("/health", "/") and not path.startswith("/ui"):
+        authed = bool(request.headers.get("authorization") or request.headers.get("x-crocbot-token"))
+        bucket = ("auth:" if authed else "anon:") + _rate_limit_key(request)
+        weight = 5 if path == "/api/v1/chat" and request.method == "POST" else 1
+        for _ in range(weight):
+            if not limiter.allow(bucket):
+                return JSONResponse(status_code=429, content={"detail": "rate limit exceeded"},
+                                    headers={"Retry-After": "60"})
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -114,56 +176,10 @@ async def security_headers_middleware(request: Request, call_next):
     return response
 
 
-def _is_trusted_proxy(host: str) -> bool:
-    """True when the direct client is our own reverse proxy (M-11):
-    an explicitly listed host, or a private/loopback address — the
-    Caddy container on the Docker network, or localhost in dev.
-    Only then is X-Forwarded-For honoured."""
-    if host in settings.trusted_proxies:
-        return True
-    try:
-        addr = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return addr.is_private or addr.is_loopback
-
-
-def _rate_limit_key(request: Request) -> str:
-    host = request.client.host if request.client else "unknown"
-    if _is_trusted_proxy(host):
-        forwarded = request.headers.get("x-forwarded-for") or ""
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
-    return host
-
-
-@app.middleware("http")
-async def rate_limit_middleware(request: Request, call_next):
-    # M-11: the limit applies to every route that does work or exposes
-    # data — all /api/v1/*, /ready (DB check) and /metrics — keyed per
-    # real client (X-Forwarded-For from Caddy only — see
-    # _is_trusted_proxy). Three no-cost, no-data routes are exempt:
-    # /health (liveness — Docker HEALTHCHECK and the Security Auditor
-    # poll it, and a 429 there would falsely mark the service down),
-    # / (a constant service banner) and /ui/* (static files).
-    path = request.url.path
-    if path not in ("/health", "/") and not path.startswith("/ui"):
-        if not limiter.allow(_rate_limit_key(request)):
-            return JSONResponse(status_code=429, content={"detail": "rate limit exceeded"})
-    return await call_next(request)
-
 
 @app.get("/")
 def root():
-    body = {
-        "service": "crocbot-x",
-        "version": "0.3.0",
-        "engine": settings.default_engine,
-        "pay": "disabled ($0 moved)",
-        "health": "/health",
-        "ui": "/ui/",
-    }
+    body = {"service": "crocbot-x", "health": "/health"}  # ZD-181 minimal
     if _docs_enabled:
         body["docs"] = "/docs"
     return body
@@ -190,6 +206,4 @@ def ready():
             status_code=503,
             content={"status": "not ready", "detail": "database unavailable"},
         )
-    # No live probe here (M-14): engine availability is reported
-    # without contacting the phone — see engine_status(probe=False).
-    return {"status": "ready", "engines": engine_status(probe=False)}
+    return {"status": "ready"}  # ZD-639: no engine/config detail unauth

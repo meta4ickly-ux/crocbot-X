@@ -11,6 +11,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import threading
 import time
 from collections import defaultdict
 from urllib.parse import urlparse
@@ -87,18 +88,33 @@ def check_fetch_url(url: str, allowlist: list[str]) -> str:
 
 
 class RateLimiter:
-    """Per-key token bucket, in-memory (Redis on the VPS — see BACKEND.md)."""
+    """Per-key sliding window, bounded (ZD-011/865): at most
+    ``max_keys`` buckets (oldest evicted), each key length-capped, so
+    spoofed XFF values cannot grow memory unbounded. Thread-safe for
+    workers=2 in-process threads; cross-process sharing is via the
+    reverse proxy / Redis on the VPS (documented, not claimed here)."""
 
-    def __init__(self, per_minute: int = 60):
-        self.per_minute = per_minute
-        self._hits: dict[str, list[float]] = defaultdict(list)
+    def __init__(self, per_minute: int = 60, max_keys: int = 10000):
+        self.per_minute = max(1, int(per_minute))
+        self.max_keys = max(16, int(max_keys))
+        self._hits: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
 
     def allow(self, key: str) -> bool:
+        key = str(key or "unknown")[:128]
         now = time.monotonic()
-        window = [t for t in self._hits[key] if now - t < 60]
-        if len(window) >= self.per_minute:
+        with self._lock:
+            window = [t for t in self._hits.get(key, []) if now - t < 60]
+            if len(window) >= self.per_minute:
+                self._hits[key] = window
+                return False
+            window.append(now)
             self._hits[key] = window
-            return False
-        window.append(now)
-        self._hits[key] = window
-        return True
+            if len(self._hits) > self.max_keys:
+                # Evict emptiest/oldest buckets first.
+                for stale in sorted(self._hits, key=lambda k: self._hits[k][-1] if self._hits[k] else 0):
+                    if len(self._hits) <= self.max_keys:
+                        break
+                    if stale != key:
+                        del self._hits[stale]
+            return True

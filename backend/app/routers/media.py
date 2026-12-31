@@ -22,10 +22,13 @@ router = APIRouter(
     prefix="/api/v1", tags=["media"],
     dependencies=[Depends(require_auth)],
 )
+# ZD-212: WS routes must NOT inherit HTTP require_auth dependency
+# (Request-typed dep crashes every handshake pre-auth).
+ws_router = APIRouter(prefix="/api/v1", tags=["media"])
 
 
 class ImageRequest(BaseModel):
-    prompt: str
+    prompt: str = __import__("pydantic").Field(..., max_length=4000)
     model: str = "grok-imagine-image-2.0"
     size: str = "1024x1024"
 
@@ -63,10 +66,20 @@ def voice_realtime():
     }
 
 
-@router.websocket("/voice/ws")
+@ws_router.websocket("/voice/ws")
 async def voice_ws(websocket: WebSocket):
     # Router-level Depends() does not run for WebSockets, so the token
     # is checked here before accepting (C-2).
+    from ..security import RateLimiter as _RL
+    global _ws_limiter
+    try:
+        _ws_limiter
+    except NameError:
+        _ws_limiter = _RL(10)
+    client = websocket.client.host if websocket.client else "unknown"
+    if not _ws_limiter.allow("ws:" + client):  # ZD-206 throttle guessing
+        await websocket.close(code=4429)
+        return
     if not websocket_authorized(websocket):
         await websocket.close(code=4401)
         return

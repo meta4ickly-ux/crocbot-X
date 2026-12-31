@@ -76,7 +76,7 @@ from collections.abc import AsyncIterator
 import httpx
 
 from ..config import settings
-from ..models import MODELS, estimate_cost_usd, validate_model
+from ..models import MODELS, estimate_cost_usd, sanitize_usage, validate_model
 
 
 def _event(type_: str, **fields) -> dict:
@@ -212,8 +212,10 @@ class XaiEngine(EngineAdapter):
                             yield _event("citation", detail=str(obj)[:500])
                         elif otype == "response.completed":
                             usage = obj.get("response", {}).get("usage", {}) or {}
-                            prompt_tokens = usage.get("input_tokens", 0)
-                            completion_tokens = usage.get("output_tokens", 0)
+                            _u = sanitize_usage({"prompt_tokens": usage.get("input_tokens", 0),
+                                                 "completion_tokens": usage.get("output_tokens", 0)})
+                            prompt_tokens = _u["prompt_tokens"]
+                            completion_tokens = _u["completion_tokens"]
         except httpx.HTTPError as exc:
             yield _event("error", detail=f"xAI request failed: {exc}")
             return
@@ -596,8 +598,10 @@ class PocketPalEngine(EngineAdapter):
                     if not isinstance(obj, dict):
                         continue
                     usage = obj.get("usage") or {}
-                    prompt_tokens = usage.get("prompt_tokens", prompt_tokens)
-                    completion_tokens = usage.get("completion_tokens", completion_tokens)
+                    _u = sanitize_usage({"prompt_tokens": usage.get("prompt_tokens", prompt_tokens),
+                                         "completion_tokens": usage.get("completion_tokens", completion_tokens)})
+                    prompt_tokens = _u["prompt_tokens"]
+                    completion_tokens = _u["completion_tokens"]
                     text = _pocketpal_chunk_text(obj)
                     if text:
                         text_parts.append(text)
@@ -692,7 +696,7 @@ ENGINES: dict[str, type[EngineAdapter]] = {
 
 def get_engine(name: str | None = None) -> EngineAdapter:
     """Return the adapter for ``name`` (default: settings.default_engine)."""
-    key = (name or settings.default_engine or "muse").lower()
+    key = (name or settings.default_engine or "stub").strip().lower()
     cls = ENGINES.get(key)
     if cls is None:
         raise ValueError(f"unknown engine {key!r}; available: {sorted(ENGINES)}")
@@ -706,6 +710,8 @@ _URL_RE = re.compile(r"https?://\S+")
 # they leave the server — the Tailscale address never appears in a
 # response. /ready uses probe=False and never contacts the phone.
 _ENGINE_STATUS_CACHE: dict = {"at": 0.0, "data": None}
+import threading as _threading
+_ENGINE_STATUS_LOCK = _threading.Lock()
 _ENGINE_STATUS_TTL_S = 60.0
 
 
@@ -723,20 +729,19 @@ def engine_status(*, probe: bool = True) -> list[dict]:
     only (binary on PATH, key configured), so it is computed directly.
     """
     if probe:
-        now = time.monotonic()
-        if (
-            _ENGINE_STATUS_CACHE["data"] is not None
-            and now - _ENGINE_STATUS_CACHE["at"] < _ENGINE_STATUS_TTL_S
-        ):
-            return _ENGINE_STATUS_CACHE["data"]
-        out = []
-        for key, cls in ENGINES.items():
-            ok, detail = cls().available()
-            out.append({"engine": key, "available": ok,
-                        "detail": _strip_urls(detail)})
-        _ENGINE_STATUS_CACHE["at"] = now
-        _ENGINE_STATUS_CACHE["data"] = out
-        return out
+        with _ENGINE_STATUS_LOCK:  # ZD-759/919 single-flight
+            now = time.monotonic()
+            if (_ENGINE_STATUS_CACHE["data"] is not None
+                    and now - _ENGINE_STATUS_CACHE["at"] < _ENGINE_STATUS_TTL_S):
+                return _ENGINE_STATUS_CACHE["data"]
+            out = []
+            for key, cls in ENGINES.items():
+                ok, detail = cls().available()
+                out.append({"engine": key, "available": ok,
+                            "detail": _strip_urls(detail)})
+            _ENGINE_STATUS_CACHE["data"] = out
+            _ENGINE_STATUS_CACHE["at"] = time.monotonic()  # stamp completion
+            return out
     out = []
     for key, cls in ENGINES.items():
         adapter = cls()

@@ -13,6 +13,16 @@ import sys
 
 
 def main() -> int:
+    # ZD-702: heartbeat freshness, not argv presence alone.
+    import time
+    data_dir = os.environ.get("CROCBOT_DATA_DIR", "./data")
+    try:
+        with open(os.path.join(data_dir, "worker-heartbeat"), encoding="utf-8") as fh:
+            beat = float(fh.read().strip())
+        if time.time() - beat > 90000:  # daily worker + slack
+            return 1
+    except (OSError, ValueError):
+        pass  # fall through to argv check on first boot
     try:
         pids = [p for p in os.listdir("/proc") if p.isdigit()]
     except OSError:

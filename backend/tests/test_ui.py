@@ -36,4 +36,4 @@ def test_ui_served_and_wired_to_api():
         # Same file at its direct path.
         assert client.get("/ui/index.html").status_code == 200
         # Root advertises the UI.
-        assert client.get("/").json()["ui"] == "/ui/"
+        assert client.get("/").json()["service"] == "crocbot-x"  # ZD-181 minimal banner

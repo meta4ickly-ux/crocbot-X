@@ -5,6 +5,7 @@ tool_call, tool_result, citation, approval_required, done, error.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 
@@ -53,15 +54,20 @@ class ConversationCreate(BaseModel):
     title: str | None = None
 
 
+_sse_seq = 0
+
+
 def _sse(event: dict) -> str:
-    return f"data: {json.dumps(event)}\n\n"
+    global _sse_seq
+    _sse_seq += 1
+    return f"id: {_sse_seq}\ndata: {json.dumps(event, allow_nan=False)}\n\n"  # ZD-388 ids
 
 
 def _conversation_out(conv: Conversation, db: Session) -> dict:
-    messages = (
+    messages = list(reversed(
         db.query(Message).filter(Message.conversation_id == conv.id)
-        .order_by(Message.created_at).all()[-_MAX_MESSAGES_PER_CONVERSATION:]
-    )
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(_MAX_MESSAGES_PER_CONVERSATION).all()))  # ZD-281 SQL limit
     return {
         "id": conv.id,
         "bot_id": conv.bot_id,
@@ -96,25 +102,31 @@ async def chat(req: ChatRequest, db: Session = Depends(get_db),
     if daily_budget_remaining(db, identity, settings.daily_budget_usd) <= 0:
         raise HTTPException(status_code=429, detail="daily budget exhausted ($0 left)")
 
-    if req.conversation_id:
-        conversation = db.get(Conversation, req.conversation_id)
-        if conversation is None:
-            raise HTTPException(status_code=404, detail="conversation not found")
-    else:
-        conversation = Conversation(bot_id=req.bot_id, title=(req.message or "")[:80] or "New conversation")
-        db.add(conversation)
-        db.commit()
-        db.refresh(conversation)
-
     bot = None
     if req.bot_id:
-        bots = {b.id: b for b in list_bots(db, include_hidden=True)}
-        bot = bots.get(req.bot_id)
+        from ..db import Bot as _Bot
+        bot = db.get(_Bot, req.bot_id)
         if bot is None:
             raise HTTPException(status_code=404, detail=f"bot {req.bot_id!r} not found")
         if bot.paused:
             raise HTTPException(
                 status_code=423, detail=f"bot {req.bot_id!r} is paused: {bot.paused_reason}")
+    if req.conversation_id:
+        conversation = db.get(Conversation, req.conversation_id)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="conversation not found")
+        if req.bot_id and conversation.bot_id and conversation.bot_id != req.bot_id:
+            raise HTTPException(status_code=409, detail="conversation is bound to another bot")
+        if conversation.bot_id and not req.bot_id:
+            from ..db import Bot as _Bot
+            bot = db.get(_Bot, conversation.bot_id)
+            if bot is not None and bot.paused:
+                raise HTTPException(status_code=423, detail=f"bot {bot.id!r} is paused")
+    else:
+        conversation = Conversation(bot_id=req.bot_id, title=(req.message or "")[:80] or "New conversation")
+        db.add(conversation)
+        db.commit()
+        db.refresh(conversation)
     bot_name = bot.name if bot else "Crocbot X"
     system_prompt = bot.system_prompt if bot else ""
 
@@ -123,12 +135,20 @@ async def chat(req: ChatRequest, db: Session = Depends(get_db),
     db.commit()
 
     async def stream():
-        async for event in run_turn(
-            db, conversation=conversation, bot_id=req.bot_id, bot_name=bot_name,
-            system_prompt=system_prompt, user_text=req.message,
+        agen = run_turn(
+            db, conversation=conversation, bot_id=req.bot_id or conversation.bot_id,
+            bot_name=bot_name, system_prompt=system_prompt, user_text=req.message,
             engine_name=req.engine, model=req.model, user_id=identity,
             use_rag=req.use_rag,
-        ):
+        ).__aiter__()
+        while True:
+            try:
+                event = await asyncio.wait_for(agen.__anext__(), timeout=15)
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError:
+                yield ": heartbeat\n\n"  # ZD-388
+                continue
             yield _sse(event)
 
     return StreamingResponse(stream(), media_type="text/event-stream",
@@ -149,7 +169,14 @@ def get_conversations(limit: int = 50, offset: int = 0,
 
 @router.post("/conversations")
 def create_conversation(body: ConversationCreate, db: Session = Depends(get_db)):
-    conv = Conversation(bot_id=body.bot_id, title=body.title or "New conversation")
+    if body.bot_id:
+        from ..db import Bot as _Bot
+        bot = db.get(_Bot, body.bot_id)
+        if bot is None:
+            raise HTTPException(status_code=404, detail=f"bot {body.bot_id!r} not found")
+        if bot.paused:
+            raise HTTPException(status_code=423, detail=f"bot {body.bot_id!r} is paused")
+    conv = Conversation(bot_id=body.bot_id, title=(body.title or "New conversation")[:256])
     db.add(conv)
     db.commit()
     db.refresh(conv)
@@ -169,8 +196,8 @@ def add_message(conversation_id: str, body: MessageCreate, db: Session = Depends
     conv = db.get(Conversation, conversation_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="conversation not found")
-    if body.role not in ("user", "assistant", "tool"):
-        raise HTTPException(status_code=400, detail="role must be user, assistant or tool")
+    if body.role != "user":  # ZD-205 history role forging
+        raise HTTPException(status_code=400, detail="role must be user (assistant/tool are server-written)")
     message = Message(conversation_id=conversation_id, role=body.role, content=body.content)
     db.add(message)
     conv.updated_at = _utcnow()
@@ -215,6 +242,14 @@ async def resume_run_endpoint(run_id: str, db: Session = Depends(get_db)):
     approved tool runs exactly once and the result is returned as an
     SSE tool_result + done.
     """
+    _existing = db.get(Run, run_id)
+    if _existing is not None and _existing.bot_id:
+        from ..db import Bot as _Bot
+        _bot = db.get(_Bot, _existing.bot_id)
+        if _bot is not None and _bot.paused:
+            raise HTTPException(status_code=423, detail=f"bot {_bot.id!r} is paused")
+    if daily_budget_remaining(db, "founder", settings.daily_budget_usd) <= 0:
+        raise HTTPException(status_code=429, detail="daily budget exhausted ($0 left)")
     try:
         run, steps = durable.resume_run(db, run_id)
     except RuntimeError as exc:
@@ -249,7 +284,11 @@ async def resume_run_endpoint(run_id: str, db: Session = Depends(get_db)):
             durable.finish_run(db, run, status="completed", stop_reason="completed")
             yield _sse({"type": "done", "text": "", "run_id": run.id, "resumed": True,
                         "usage": {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0}})
-        elif approval is not None and approval.status in ("pending", "expired"):
+        elif approval is not None and approval.status in ("denied", "expired"):
+            durable.finish_run(db, run, status="failed", stop_reason="denied")
+            yield _sse({"type": "error", "detail": "approval denied/expired — action not run",
+                        "run_id": run.id})
+        elif approval is not None and approval.status == "pending":
             durable.finish_run(db, run, status="awaiting_approval", stop_reason="awaiting_approval")
             yield _sse({"type": "approval_required", "approval_id": approval.id,
                         "tool": approval.tool_name, "run_id": run.id})

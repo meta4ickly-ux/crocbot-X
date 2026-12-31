@@ -58,8 +58,11 @@ Secrets (the auth password) are never logged.
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import json
 import os
+import tempfile
+import threading
 import re
 import socket
 from dataclasses import dataclass, field
@@ -383,9 +386,16 @@ def _public_base_url() -> str | None:
     """
     url = os.environ.get("CROCBOT_PUBLIC_URL", "").strip()
     if url:
+        # ZD-288: basic-auth password only ever to https (or loopback).
+        import urllib.parse as _up
+        parsed = _up.urlparse(url)
+        if parsed.scheme != "https" and parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+            return None
+        if parsed.username or parsed.password:
+            return None
         return url.rstrip("/")
-    domain = os.environ.get("CROCBOT_DOMAIN", "").strip()
-    if domain and domain != "chat.example.com":
+    domain = os.environ.get("CROCBOT_DOMAIN", "").strip().lower()
+    if domain and domain != "chat.example.com" and re.fullmatch(r"[a-z0-9.-]+", domain):
         return f"https://{domain}"
     return None
 
@@ -711,6 +721,66 @@ def load_latest() -> dict | None:
         return None
 
 
+_LATEST_LOCK = threading.Lock()
+
+
+def _audit_stamp(result: dict | None) -> tuple[dt.datetime, dt.datetime] | None:
+    """(finished_at, started_at) sort key, or None if unparseable."""
+    if not isinstance(result, dict):
+        return None
+    try:
+        finished = dt.datetime.fromisoformat(str(result["finished_at"]))
+        started = dt.datetime.fromisoformat(str(result.get("started_at") or result["finished_at"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if finished.tzinfo is None:
+        finished = finished.replace(tzinfo=dt.timezone.utc)
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=dt.timezone.utc)
+    return (finished, started)
+
+
+def _write_latest_if_newer(result: dict) -> bool:
+    """Atomically replace latest JSON only if ``result`` is newer.
+
+    ZD-950: a slow/stale audit finishing late must not overwrite a
+    newer result (stale PASS masking a newer FAIL). Serialized with a
+    thread lock + flock (workers=2 / separate CLI), compared against
+    load_latest() under the lock, written via temp file + os.replace
+    so readers never see a torn file. Equal or unparseable incoming
+    stamps keep the existing latest (fail closed).
+    """
+    path = latest_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _LATEST_LOCK:
+        with open(path.with_suffix(".lock"), "a+", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh, fcntl.LOCK_EX)
+            existing = load_latest()
+            incoming_stamp = _audit_stamp(result)
+            existing_stamp = _audit_stamp(existing)
+            if existing is not None and (
+                incoming_stamp is None
+                or (existing_stamp is not None and existing_stamp >= incoming_stamp)
+            ):
+                return False
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(path.parent), prefix=path.name + ".", suffix=".tmp"
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(result, indent=2))
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_name, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            return True
+
+
 def log_audit(result: dict, db: Session | None = None) -> dict:
     """Record an audit: one memory line per check, latest JSON on
     disk, a structured log event, and an alert record per WARN/FAIL.
@@ -733,7 +803,7 @@ def log_audit(result: dict, db: Session | None = None) -> dict:
         except Exception:
             pass  # Memory is a log, not a gate.
     try:
-        latest_path().write_text(json.dumps(result, indent=2), encoding="utf-8")
+        _write_latest_if_newer(result)
     except OSError:
         pass
     log_event(logger, "info" if result["overall"] == "pass" else "warning",

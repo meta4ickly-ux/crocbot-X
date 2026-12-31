@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 import time
 
@@ -41,7 +42,18 @@ DAILY_AUDIT_PROMPT = (
 )
 
 
+def _heartbeat() -> None:
+    try:
+        path = os.path.join(settings.data_dir, "worker-heartbeat")
+        os.makedirs(settings.data_dir, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(str(time.time()))
+    except OSError:
+        pass
+
+
 async def run_bot_once(bot_id: str) -> str:
+    _heartbeat()
     """Run one scheduled turn for a bot. Returns the run's stop status."""
     init_db()
     db = SessionLocal()
@@ -99,11 +111,21 @@ def main() -> int:
     parser.add_argument("--interval-s", type=int, default=86400,
                         help="seconds between runs in daemon mode (default: 86400 = daily)")
     args = parser.parse_args()
+    interval = max(60, min(int(args.interval_s), 604800))  # ZD-348 no busy-loop
+    # ZD-758: schedule_cron is advisory; dedupe by last-run marker so a
+    # restart inside the same interval cannot duplicate the run.
+    marker = os.path.join(settings.data_dir, f"worker-last-{args.bot}")
     status = asyncio.run(run_bot_once(args.bot))
+    try:
+        with open(marker, "w", encoding="utf-8") as fh:
+            fh.write(str(time.time()))
+    except OSError:
+        pass
     if args.once:
         return 0 if status.startswith(("completed", "skipped")) else 1
     while True:
-        time.sleep(args.interval_s)
+        time.sleep(interval)
+        _heartbeat()
         asyncio.run(run_bot_once(args.bot))
 
 

@@ -121,5 +121,5 @@ def test_engine_and_model_defaults(monkeypatch):
     monkeypatch.delenv("CROCBOT_ENGINE", raising=False)
     monkeypatch.delenv("POCKETPAL_MODEL", raising=False)
     settings = Settings()
-    assert settings.default_engine == "pocketpal"
+    assert settings.default_engine == "stub"  # ZD-238
     assert settings.pocketpal_model == QWEN

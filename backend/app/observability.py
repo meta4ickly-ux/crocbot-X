@@ -132,10 +132,11 @@ def disk_stats(path: str | None = None) -> dict:
     """Disk usage for the data dir, with warn/critical thresholds."""
     target = path or settings.data_dir
     usage = shutil.disk_usage(target)
-    pct = round(usage.used / usage.total * 100, 1) if usage.total else 0.0
-    if pct >= DISK_CRITICAL_PCT:
+    raw_pct = usage.used / usage.total * 100 if usage.total else 0.0  # ZD-936 compare raw
+    pct = round(raw_pct, 1)
+    if raw_pct >= DISK_CRITICAL_PCT:
         level = "critical"
-    elif pct >= DISK_WARN_PCT:
+    elif raw_pct >= DISK_WARN_PCT:
         level = "warn"
     else:
         level = "ok"
@@ -164,13 +165,17 @@ def create_alert(db: Session, *, kind: str, bot_id: str | None, severity: str,
 
 def failed_runs_in_window(db: Session, bot_id: str, *, minutes: int = CRASH_LOOP_WINDOW_MINUTES) -> int:
     """Failed runs + restarts for this bot in the last N minutes."""
-    since = _utcnow() - dt.timedelta(minutes=minutes)
+    now = _utcnow()
+    since = now - dt.timedelta(minutes=minutes)
+    # ZD-349/934: window is [since, now] (future updated_at excluded);
+    # count restarts summed + failed runs, not just run rows.
     runs = (
         db.query(Run)
-        .filter(Run.bot_id == bot_id, Run.updated_at >= since)
-        .all()
+        .filter(Run.bot_id == bot_id, Run.updated_at >= since, Run.updated_at <= now)
+        .limit(500).all()
     )
-    return sum(1 for r in runs if r.status == "failed" or (r.restart_count or 0) > 0)
+    return sum(max(1 if r.status == "failed" else 0, r.restart_count or 0)
+               for r in runs if r.status == "failed" or (r.restart_count or 0) > 0)
 
 
 def check_crash_loop(db: Session, bot_id: str) -> Alert | None:
@@ -182,11 +187,21 @@ def check_crash_loop(db: Session, bot_id: str) -> Alert | None:
     count = failed_runs_in_window(db, bot_id)
     if count < CRASH_LOOP_RESTARTS:
         return None
-    bot.paused = True
-    bot.paused_reason = (
-        f"crash-loop: {count} restarts/failed runs in {CRASH_LOOP_WINDOW_MINUTES} minutes"
-    )
+    # CAS pause (ZD-585/836): only the winner alerts; alert in same txn.
+    from sqlalchemy import update as _u
+    reason = f"crash-loop: {count} restarts/failed runs in {CRASH_LOOP_WINDOW_MINUTES} minutes"
+    result = db.execute(_u(Bot).where(Bot.id == bot_id, Bot.paused.is_(False))
+                        .values(paused=True, paused_reason=reason))
+    if result.rowcount != 1:
+        db.rollback()
+        return None
+    alert = Alert(kind="crash_loop", bot_id=bot_id, severity="critical",
+                  message=f"Bot {bot_id} stopped: {count} restarts/failed runs in "
+                          f"{CRASH_LOOP_WINDOW_MINUTES} minutes. Unpause it manually when fixed.")
+    db.add(alert)
     db.commit()
+    db.refresh(alert)
+    return alert
     return create_alert(
         db, kind="crash_loop", bot_id=bot_id, severity="critical",
         message=f"Bot {bot_id} stopped: {count} restarts/failed runs in "
@@ -210,15 +225,17 @@ def check_disk(db: Session) -> Alert | None:
 
 def bot_status(db: Session, bot: Bot) -> dict:
     """Per-bot status for /metrics."""
-    runs = db.query(Run).filter(Run.bot_id == bot.id).order_by(Run.created_at.desc()).all()
-    last = runs[0] if runs else None
+    from sqlalchemy import func
+    total = db.query(func.count(Run.id)).filter(Run.bot_id == bot.id).scalar() or 0
+    last = (db.query(Run).filter(Run.bot_id == bot.id)
+            .order_by(Run.created_at.desc(), Run.id.desc()).first())
     return {
         "id": bot.id,
         "name": bot.name,
         "paused": bot.paused,
         "paused_reason": bot.paused_reason,
         "schedule_mode": bot.schedule_mode,
-        "runs_total": len(runs),
+        "runs_total": total,
         "restarts_last_10m": failed_runs_in_window(db, bot.id),
         "last_run_status": last.status if last else None,
         "last_run_stop_reason": last.stop_reason if last else None,

@@ -153,11 +153,17 @@
   var apiToken = sessionStorage.getItem("crocbot_api_token") || "";
   function ensureToken(){
     if (apiToken) return true;
-    var t = window.prompt("Crocbot API token (CROCBOT_API_TOKEN from the server .env).\nLeave empty for local dev with no token set:");
-    if (t === null) return false;  // user cancelled
-    apiToken = (t || "").trim();
-    if (apiToken) sessionStorage.setItem("crocbot_api_token", apiToken);
-    return true;
+    // ZD-222 masked password form (password-manager friendly), no prompt()
+    var form = document.createElement("form");
+    form.innerHTML = '<label>Crocbot API token <input type="password" autocomplete="current-password" name="crocbot-token"></label> <button type="submit">Save for session</button>';
+    document.body.prepend(form);
+    form.addEventListener("submit", function(ev){
+      ev.preventDefault();
+      apiToken = form.querySelector("input").value.trim();
+      if (apiToken) sessionStorage.setItem("crocbot_api_token", apiToken);
+      form.remove(); loadBots(); loadApprovals(); loadHealth();
+    });
+    return false;
   }
   function authHeaders(extra){
     var h = extra || {};
@@ -217,7 +223,8 @@
     try {
       var items = await jget("/api/v1/handoffs?status=pending");
       var box = document.getElementById("handoffs"); box.innerHTML = "";
-      items.slice(0, 5).forEach(function(h){
+      box.appendChild(el('small', null, items.length + ' pending (oldest first)'));
+      items.forEach(function(h){
         var c = el("div", "card");
         c.appendChild(el("small", null, h.from_bot_id + " → " + h.to_bot_id));
         c.appendChild(el("div", null, h.task));
@@ -281,7 +288,7 @@
       });
       (m.alerts || []).forEach(function(a){
         var c = el("div", "card");
-        c.appendChild(el("span", "pill warn", a.severity + " · " + a.kind));
+        c.appendChild(el("span", "pill " + (a.severity === "critical" ? "bad" : a.severity === "warn" ? "warn" : "ok"), a.severity + " · " + a.kind));
         c.appendChild(el("div", null, a.message));
         box.appendChild(c);
       });

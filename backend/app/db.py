@@ -34,9 +34,17 @@ class Base(DeclarativeBase):
 
 
 def _utcnow() -> dt.datetime:
-    # Naive UTC: SQLite returns naive datetimes, so aware values would
-    # fail comparisons on read-back. All timestamps in this service are UTC.
+    # Naive UTC internally; _as_naive_utc normalizes aware Postgres
+    # read-backs before any comparison (ZD-504, no TypeError).
     return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+
+
+def _as_naive_utc(value):
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        return value.astimezone(dt.timezone.utc).replace(tzinfo=None)
+    return value
 
 
 class Bot(Base):
@@ -203,8 +211,16 @@ class RagChunk(Base):
 def make_engine(database_url: str | None = None):
     url = database_url or settings.database_url
     if url.startswith("sqlite"):
-        return create_engine(url, connect_args={"check_same_thread": False})
-    return create_engine(url)
+        eng = create_engine(url, connect_args={"check_same_thread": False})
+        from sqlalchemy import event
+        @event.listens_for(eng, "connect")
+        def _fk_on(dbapi_conn, _rec):  # ZD-713
+            cur = dbapi_conn.cursor()
+            cur.execute("PRAGMA foreign_keys=ON")
+            cur.execute("PRAGMA busy_timeout=5000")
+            cur.close()
+        return eng
+    return create_engine(url, pool_pre_ping=True)
 
 
 engine = make_engine()
@@ -526,13 +542,24 @@ SEED_BOTS: list[dict] = [
 
 
 def seed_bots(db: Session) -> int:
-    """Insert roster bots missing from the DB. Returns count inserted."""
+    """Seed only a fresh/empty bots table (ZD-551/584): a deleted seed
+    bot stays deleted on restart; explicit reseed_bots() is the only
+    re-insert path. ON CONFLICT DO NOTHING makes concurrent first
+    boots (workers=2) safe."""
+    from sqlalchemy import func
+    dialect = db.bind.dialect.name if db.bind else ""
+    if dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as _insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert as _insert
+    if (db.query(func.count(Bot.id)).scalar() or 0) > 0:
+        return 0
     inserted = 0
     for data in SEED_BOTS:
-        existing = db.get(Bot, data["id"])
-        if existing is None:
-            db.add(Bot(**{k: v for k, v in data.items() if k in Bot.__table__.columns}))
-            inserted += 1
+        values = {k: v for k, v in data.items() if k in Bot.__table__.columns}
+        stmt = _insert(Bot).values(**values).on_conflict_do_nothing(index_elements=["id"])
+        result = db.execute(stmt)
+        inserted += result.rowcount or 0
     db.commit()
     return inserted
 
@@ -577,8 +604,11 @@ def get_bot(db: Session, bot_id: str) -> Bot | None:
     return db.get(Bot, bot_id)
 
 
-def list_bots(db: Session, include_hidden: bool = False) -> list[Bot]:
-    stmt = select(Bot).order_by(Bot.name)
+def list_bots(db: Session, include_hidden: bool = False,
+              limit: int | None = None, offset: int = 0) -> list[Bot]:
+    stmt = select(Bot).order_by(Bot.name, Bot.id)
     if not include_hidden:
         stmt = stmt.where(Bot.hidden.is_(False))
+    if limit is not None:  # ZD-651 SQL LIMIT/OFFSET, no load-all slice
+        stmt = stmt.limit(max(1, min(limit, 200))).offset(max(0, offset))
     return list(db.scalars(stmt))

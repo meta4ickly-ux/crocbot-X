@@ -17,6 +17,8 @@
 Description=Crocbot X backend (FastAPI)
 After=network-online.target postgresql.service
 Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=3
 
 [Service]
 Type=simple
@@ -24,7 +26,10 @@ User=crocbot
 Group=crocbot
 WorkingDirectory=/opt/crocbot-x/backend
 EnvironmentFile=/opt/crocbot-x/.env
-ExecStart=/opt/crocbot-x/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 2
+# App-level dotenv off under systemd (ZD-510): EnvironmentFile above
+# is the only env source; a writable backend/.env must never inject.
+Environment=CROCBOT_DISABLE_DOTENV=true
+ExecStart=/opt/crocbot-x/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 2 --no-reload --forwarded-allow-ips 127.0.0.1
 # Centralized logs via journald — one stream, structured JSON.
 StandardOutput=journal
 StandardError=journal
@@ -34,8 +39,6 @@ SyslogIdentifier=crocbot-x
 # itself; systemd's own burst limit is the backstop.
 Restart=on-failure
 RestartSec=5
-StartLimitIntervalSec=600
-StartLimitBurst=3
 # Resource limits (architecture principle #2).
 MemoryMax=512M
 CPUQuota=100%
@@ -43,7 +46,7 @@ CPUQuota=100%
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/opt/crocbot-x/backend/data /opt/crocbot-x/backend/.env
+ReadWritePaths=/opt/crocbot-x/backend/data
 
 [Install]
 WantedBy=multi-user.target

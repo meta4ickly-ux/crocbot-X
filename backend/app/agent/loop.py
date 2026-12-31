@@ -12,7 +12,9 @@ import asyncio
 import datetime as dt
 import os
 import shutil
+import math
 import tempfile
+import threading
 from collections.abc import AsyncIterator
 
 from sqlalchemy.orm import Session
@@ -37,6 +39,9 @@ DOC_QUESTION_MARKERS = (
 )
 
 _ENGINE_SEMAPHORE: asyncio.Semaphore | None = None
+_ENGINE_QUEUE_MAX = 16
+_engine_waiting = 0
+_engine_waiting_lock = threading.Lock()
 
 
 def _engine_semaphore() -> asyncio.Semaphore:
@@ -229,21 +234,31 @@ async def _run_turn_inner(
     # M-13: history is the last 20 messages AND inside a char budget
     # (~4 chars/token), so a long conversation cannot blow the
     # per-turn token budget.
-    history = [
-        {"role": m.role, "content": m.content}
-        for m in db.query(Message).filter(Message.conversation_id == conversation.id)
-        .order_by(Message.created_at).all()[-20:]
-        if m.role in ("user", "assistant")
-    ]
-    _budget = settings.history_char_budget
+    rows = (
+        db.query(Message).filter(Message.conversation_id == conversation.id)
+        .order_by(Message.created_at.desc(), Message.id.desc()).limit(21).all()
+    )
+    rows = list(reversed(rows))
+    # ZD-710: drop the just-saved copy of the current user message.
+    if rows and rows[-1].role == "user" and rows[-1].content == user_text:
+        rows = rows[:-1]
+    history = [{"role": m.role, "content": m.content} for m in rows[-20:]
+               if m.role in ("user", "assistant")]
+    # ZD-352: budgets bind newest too (truncate, never exempt) and
+    # turn_token_budget caps total prompt chars (~4 chars/token).
+    char_cap = min(settings.history_char_budget, settings.turn_token_budget * 4)
     _kept: list[dict] = []
-    _chars = 0
+    _chars = len(system_prompt) + len(user_text)
     for msg in reversed(history):
-        _chars += len(msg["content"])
-        if _kept and _chars > _budget:
+        room = char_cap - _chars
+        if room <= 0:
             break
-        _kept.append(msg)
+        content = msg["content"][-room:] if len(msg["content"]) > room else msg["content"]
+        _kept.append({"role": msg["role"], "content": content})
+        _chars += len(content)
     history = list(reversed(_kept))
+    if len(user_text) > char_cap:
+        user_text = user_text[-char_cap:]
     text_parts: list[str] = []
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0}
     steps_used = 0
@@ -267,7 +282,7 @@ async def _run_turn_inner(
         if model not in MODELS:
             return 0.0
         return estimate_cost_usd(
-            model, prompt_chars // 4, streamed_chars // 4)
+            model, prompt_chars // 4, streamed_chars // 4 + steps_used * 500)
 
     async def _stream_with_budget() -> AsyncIterator[dict]:
         async for event in engine.stream(
@@ -280,12 +295,30 @@ async def _run_turn_inner(
     # M-13: semaphore on concurrent engine calls — one turn holds one
     # slot for the whole stream.
     semaphore = _engine_semaphore()
-    async with semaphore:
+    global _engine_waiting
+    with _engine_waiting_lock:
+        if _engine_waiting >= _ENGINE_QUEUE_MAX and semaphore.locked():
+            durable.finish_run(db, run, status="failed", stop_reason="queue_full")
+            yield _event("error", detail="engine queue full — try again shortly")
+            return
+        _engine_waiting += 1
+    try:
+        await semaphore.acquire()
+    finally:
+        with _engine_waiting_lock:
+            _engine_waiting -= 1
+    try:
         events = _stream_with_budget()
+        saw_terminal = False
         async for event in events:
+            if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                continue  # ZD-111 type-confusion: skip, never crash SSE
             if event["type"] == "token":
                 text_parts.append(event.get("text", ""))
                 if billable and _running_cost_estimate(sum(len(p) for p in text_parts)) > ceiling:
+                    _record_usage(db, user_id, {"prompt_tokens": prompt_chars // 4,
+                        "completion_tokens": sum(len(p) for p in text_parts) // 4,
+                        "cost_usd": _running_cost_estimate(sum(len(p) for p in text_parts))})
                     durable.finish_run(db, run, status="failed", stop_reason="budget_exceeded")
                     yield _event("error", detail="turn cost ceiling exceeded — turn aborted")
                     return
@@ -321,8 +354,8 @@ async def _run_turn_inner(
                                  engine=engine.name, model=model)
                     return
                 try:
-                    result = execute_tool(
-                        tool_name, event.get("args", {}) or {},
+                    result = await asyncio.to_thread(
+                        execute_tool, tool_name, event.get("args", {}) or {},
                         workdir=workdir, allowlist=settings.fetch_allowlist,
                         allow_shell=settings.allow_shell, approved=True,
                     )
@@ -335,13 +368,25 @@ async def _run_turn_inner(
             elif event["type"] == "citation":
                 yield event
             elif event["type"] == "done":
-                usage = event.get("usage", usage)
-                text_parts = [event.get("text", "")] or text_parts
+                saw_terminal = True
+                from ..models import sanitize_usage
+                usage = sanitize_usage(event.get("usage", usage))
+                if isinstance(event.get("text"), str) and event["text"]:
+                    text_parts = [event["text"]]
             elif event["type"] == "error":
+                saw_terminal = True
+                _record_usage(db, user_id, usage)
                 durable.finish_run(db, run, status="failed", stop_reason="error")
                 yield event
                 return
 
+    finally:
+        semaphore.release()
+    if not saw_terminal:
+        _record_usage(db, user_id, usage)
+        durable.finish_run(db, run, status="failed", stop_reason="incomplete_stream")
+        yield _event("error", detail="engine stream ended without a terminal event")
+        return
     # --- log: persist the answer ---------------------------------------
     text = "".join(text_parts)
     assistant = _save_message(db, conversation.id, "assistant", text,
@@ -408,8 +453,10 @@ async def run_turn(
 
 def _save_message(db: Session, conversation_id: str, role: str, content: str,
                   *, tokens: int = 0, cost_usd: float = 0.0) -> Message:
+    from ..models import sanitize_usage
+    clean = sanitize_usage({"completion_tokens": tokens, "cost_usd": cost_usd})
     message = Message(conversation_id=conversation_id, role=role, content=content,
-                      tokens=tokens, cost_usd=cost_usd)
+                      tokens=clean["completion_tokens"], cost_usd=clean["cost_usd"])
     db.add(message)
     conversation = db.get(Conversation, conversation_id)
     if conversation is not None:
@@ -419,24 +466,52 @@ def _save_message(db: Session, conversation_id: str, role: str, content: str,
     return message
 
 
-def _record_usage(db: Session, user_id: str, usage: dict) -> None:
-    from ..db import UsageDay
+def _budget_day() -> str:
+    """America/Phoenix day key (ZD-544): no 17:00 local reset."""
+    try:
+        from zoneinfo import ZoneInfo
+        return dt.datetime.now(ZoneInfo("America/Phoenix")).strftime("%Y-%m-%d")
+    except Exception:
+        return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
 
-    today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-    row = db.get(UsageDay, (user_id, today))
-    if row is None:
-        row = UsageDay(user_id=user_id, day=today)
-        db.add(row)
-    row.tokens = (row.tokens or 0) + int(usage.get("prompt_tokens", 0) or 0) + int(usage.get("completion_tokens", 0) or 0)
-    row.cost_usd = (row.cost_usd or 0.0) + float(usage.get("cost_usd", 0.0) or 0.0)
-    db.commit()
+
+def _record_usage(db: Session, user_id: str, usage: dict) -> None:
+    from sqlalchemy import update as _u
+    from ..db import UsageDay
+    from ..models import sanitize_usage
+
+    clean = sanitize_usage(usage)
+    today = _budget_day()
+    # Atomic increment (ZD-098): UPDATE ... SET x = x + delta; insert
+    # only when no row, retry update on insert race.
+    for _ in range(3):
+        result = db.execute(_u(UsageDay).where(
+            UsageDay.user_id == user_id, UsageDay.day == today).values(
+            tokens=UsageDay.tokens + clean["prompt_tokens"] + clean["completion_tokens"],
+            cost_usd=UsageDay.cost_usd + clean["cost_usd"]))
+        if result.rowcount == 1:
+            db.commit()
+            return
+        db.rollback()
+        try:
+            db.add(UsageDay(user_id=user_id, day=today,
+                            tokens=clean["prompt_tokens"] + clean["completion_tokens"],
+                            cost_usd=clean["cost_usd"]))
+            db.commit()
+            return
+        except Exception:
+            db.rollback()
+    db.rollback()
 
 
 def daily_budget_remaining(db: Session, user_id: str, budget_usd: float) -> float:
     """Dollars left today for this user (hard stop at $0)."""
     from ..db import UsageDay
 
-    today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-    row = db.get(UsageDay, (user_id, today))
+    if not math.isfinite(budget_usd):
+        return 0.0
+    row = db.get(UsageDay, (user_id, _budget_day()))
     spent = row.cost_usd if row else 0.0
-    return max(0.0, budget_usd - spent)
+    if not math.isfinite(spent or 0):
+        spent = budget_usd
+    return max(0.0, budget_usd - max(0.0, spent or 0.0))

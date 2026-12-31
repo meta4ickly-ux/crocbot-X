@@ -55,11 +55,37 @@ def validate_model(model: str) -> str:
         )
     if model not in MODELS:
         raise ValueError(f"unknown model {model!r}; see app/models.py MODELS")
+    if MODELS[model][2] == 0:  # ZD-384 image/video/voice not chat models
+        raise ValueError(f"model {model!r} is not a chat model (zero-price modality)")
     return model
+
+
+def sanitize_usage(usage) -> dict:
+    """Finite >=0 capped usage (ZD-159): negative/NaN/inf/str never
+    resets or inflates the budget."""
+    import math
+    usage = usage if isinstance(usage, dict) else {}
+    def _tok(v):
+        try:
+            v = int(v)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+        return max(0, min(v, 10_000_000))
+    try:
+        cost = float(usage.get("cost_usd", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        cost = 0.0
+    if not math.isfinite(cost):
+        cost = 0.0
+    return {"prompt_tokens": _tok(usage.get("prompt_tokens")),
+            "completion_tokens": _tok(usage.get("completion_tokens")),
+            "cost_usd": max(0.0, min(cost, 100000.0))}
 
 
 def estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
     """Token cost for one request (under-200k prompt rates)."""
+    prompt_tokens = max(0, min(int(prompt_tokens or 0), 10_000_000))
+    completion_tokens = max(0, min(int(completion_tokens or 0), 10_000_000))
     in_price, out_price, _, _ = MODELS[model]
     mult = 2.0 if prompt_tokens >= 200_000 else 1.0
     return (prompt_tokens / 1_000_000 * in_price + completion_tokens / 1_000_000 * out_price) * mult

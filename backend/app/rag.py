@@ -152,7 +152,7 @@ def _split_long(body: str) -> list[str]:
 
 def _score_chunks(query: str, chunks: list[dict], limit: int) -> list[dict]:
     """BM25-style keyword scoring: TF x IDF, plus a section bonus."""
-    terms = _tokenize(query)
+    terms = list(dict.fromkeys(_tokenize(query[:500])))[:32]  # ZD-280 dedupe+cap
     if not terms or not chunks:
         return []
     n = len(chunks)
@@ -257,9 +257,16 @@ def ingest(db: Session | None = None) -> dict:
     chunks = chunks[:MAX_CHUNKS]
     # Plain-file cache — the DB-free fallback.
     cache = docs_dir / CACHE_NAME
-    with cache.open("w", encoding="utf-8") as fh:
-        for chunk in chunks:
-            fh.write(json.dumps(chunk) + "\n")
+    import os as _os, tempfile as _tf
+    fd, tmp = _tf.mkstemp(dir=str(docs_dir), prefix=".chunks-")
+    try:
+        with _os.fdopen(fd, "w", encoding="utf-8") as fh:
+            for chunk in chunks:
+                fh.write(json.dumps(chunk) + "\n")
+        _os.replace(tmp, cache)  # ZD-335 atomic, no partial cache
+    finally:
+        if _os.path.exists(tmp):
+            _os.unlink(tmp)
     if db is not None:
         try:
             db.query(RagChunk).delete()
@@ -278,7 +285,8 @@ def ingest(db: Session | None = None) -> dict:
 
 def search(query: str, db: Session | None = None, limit: int = 5) -> list[dict]:
     """Top matching chunks for a query, cited by source + line."""
-    if not (query or "").strip():
+    query = (query or "")[:500]
+    if not query.strip():
         return []
     return _score_chunks(query, _load_chunks(db), limit)
 

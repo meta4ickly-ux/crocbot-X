@@ -57,7 +57,7 @@ services:
       dockerfile: backend/Dockerfile
     env_file: .env
     environment:
-      DATABASE_URL: postgresql+psycopg://crocbot:${POSTGRES_PASSWORD}@postgres:5432/crocbot
+      DATABASE_URL: postgresql+psycopg://crocbot:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}@postgres:5432/crocbot
       REDIS_URL: redis://redis:6379/0
       CROCBOT_HOST: 0.0.0.0
       CROCBOT_ENV: prod
@@ -94,11 +94,11 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    env_file: .env
     environment:
-      DATABASE_URL: postgresql+psycopg://crocbot:${POSTGRES_PASSWORD}@postgres:5432/crocbot
+      DATABASE_URL: postgresql+psycopg://crocbot:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}@postgres:5432/crocbot
     volumes:
       - crocbot_data:/app/data
+    # ZD-556 per-worker env allowlist: no env_file, only DATABASE_URL below
     command: ["python", "-m", "app.agent.worker", "--bot", "time-auditor", "--interval-s", "86400"]
     deploy:
       resources:
@@ -130,10 +130,9 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    env_file: .env
     environment:
-      DATABASE_URL: postgresql+psycopg://crocbot:${POSTGRES_PASSWORD}@postgres:5432/crocbot
-      CROCBOT_DOMAIN: ${CROCBOT_DOMAIN}
+      DATABASE_URL: postgresql+psycopg://crocbot:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}@postgres:5432/crocbot
+      CROCBOT_DOMAIN: ${CROCBOT_DOMAIN:-}
       CROCBOT_API_URL: http://api:8000
       CROCBOT_PROC_DIR: /host/proc
       CROCBOT_CADDY_LOG_PATH: /var/log/caddy/access.log
@@ -142,6 +141,7 @@ services:
       - /proc:/host/proc:ro
       - ./.env:/app/.env:ro
       - caddy_logs:/var/log/caddy:ro
+    # ZD-556 per-worker env allowlist: no env_file, only DATABASE_URL below
     command: ["python", "-m", "app.agent.worker", "--bot", "security-auditor", "--interval-s", "3600"]
     deploy:
       resources:
@@ -165,13 +165,13 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    env_file: .env
     environment:
-      DATABASE_URL: postgresql+psycopg://crocbot:${POSTGRES_PASSWORD}@postgres:5432/crocbot
+      DATABASE_URL: postgresql+psycopg://crocbot:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}@postgres:5432/crocbot
     volumes:
       - crocbot_data:/app/data
     # Generic worker template — kept for bots without a dedicated
     # service yet. Prefer one named service per bot (see above).
+    # ZD-556 per-worker env allowlist: no env_file, only DATABASE_URL below
     command: ["python", "-m", "app.agent.worker", "--bot", "time-auditor", "--once"]
     deploy:
       resources:
@@ -195,7 +195,7 @@ services:
     image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     environment:
       POSTGRES_USER: crocbot
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
       POSTGRES_DB: crocbot
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -208,13 +208,13 @@ services:
 
   redis:
     image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD required}"]
     volumes:
       - redisdata:/data
     healthcheck:
       # L-10: the password comes from the REDISCLI_AUTH env var, never
       # from argv (redis-cli -a shows the password in the process list).
-      test: ["CMD-SHELL", "REDISCLI_AUTH=${REDIS_PASSWORD} redis-cli ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${REDIS_PASSWORD:?REDIS_PASSWORD required} redis-cli ping"]
       interval: 5s
       timeout: 5s
       retries: 10

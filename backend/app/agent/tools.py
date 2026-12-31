@@ -146,13 +146,17 @@ def execute_tool(name: str, args: dict, *, workdir: str, allowlist: list[str],
                 "text": resp.text[:4000]}
     if name == "read_file":
         path = _safe_path(workdir, str(args.get("path", "")))
-        with open(path, encoding="utf-8") as fh:
-            return {"tool": name, "path": path, "content": fh.read()[:8000]}
+        base = os.path.basename(path).lower()
+        if base == ".env" or base.startswith(".env.") or base.endswith((".pem", ".key")):
+            raise ValueError("read refused: credential files are never readable (ZD-175)")
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return {"tool": name, "path": path, "content": fh.read(8001)[:8000]}
     if name == "write_file":
         path = _safe_path(workdir, str(args.get("path", "")))
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        content = str(args.get("content", ""))[:262144]
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write(str(args.get("content", "")))
+            fh.write(content)
         return {"tool": name, "path": path, "written": True}
     if name == "delete_file":
         path = _safe_path(workdir, str(args.get("path", "")))

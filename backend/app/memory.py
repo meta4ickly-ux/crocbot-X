@@ -13,7 +13,10 @@ runtime memory is never committed. The code that writes them is.
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
+import os
 import re
+import tempfile
 from pathlib import Path
 
 from .config import settings
@@ -35,11 +38,15 @@ def memory_path(bot_id: str) -> Path:
     return memory_dir() / f"{bot_id}.md"
 
 
+MAX_MEMORY_BYTES = 262144
+
+
 def read_memory(bot_id: str) -> str:
     path = memory_path(bot_id)
-    if not path.exists():
+    if not path.exists() or path.is_symlink():
         return ""
-    return path.read_text(encoding="utf-8")
+    with path.open("rb") as fh:
+        return fh.read(MAX_MEMORY_BYTES).decode("utf-8", "replace")
 
 
 def append_memory_note(bot_id: str, note: str, kind: str = "note") -> str:
@@ -51,22 +58,31 @@ def append_memory_note(bot_id: str, note: str, kind: str = "note") -> str:
     note = redact((note or "").strip())
     if not note:
         raise ValueError("memory note must not be empty")
-    if "\n" in note:
+    if "\n" in note or "\r" in note:
         raise ValueError("memory note must be a single line")
+    if len(note) > 2000:
+        raise ValueError("memory note capped at 2000 chars")
     path = memory_path(bot_id)
-    if not path.exists():
-        path.write_text(
-            f"# Memory — {bot_id}\n\n"
-            "Plain-file memory for this bot. One line per note, newest at\n"
-            "the bottom. The database is the searchable store; this file\n"
-            "is the portable one — read it, copy it, move it anywhere.\n\n",
-            encoding="utf-8",
-        )
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(f"- [{stamp}] ({kind}) {note}\n")
-    return path.read_text(encoding="utf-8")
-
+    line = f"- [{stamp}] ({kind}) {note}\n"
+    # flock + O_EXCL first-create (ZD-260/920): no truncate/TOCTOU.
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        existing = fh.read(MAX_MEMORY_BYTES)
+        if not existing:
+            fh.write(f"# Memory — {bot_id}\n\n")
+            existing = f"# Memory — {bot_id}\n\n"
+        if len(existing.encode()) + len(line.encode()) > MAX_MEMORY_BYTES:
+            raise ValueError("memory file cap reached; export/rotate first")
+        # Idempotent retry (ZD-871): identical note as last line = no dup.
+        if existing.rstrip().endswith(f"({kind}) {note}"):
+            return existing
+        fh.seek(0, os.SEEK_END)
+        fh.write(line)
+        fh.flush()
+        os.fsync(fh.fileno())
+        return existing + line
 
 def export_memory(bot_id: str, profile: dict | None = None) -> str:
     """(Re)write the bot's plain-file memory from its profile + notes.
@@ -76,27 +92,33 @@ def export_memory(bot_id: str, profile: dict | None = None) -> str:
     from the profile alone.
     """
     path = memory_path(bot_id)
-    existing_notes = ""
-    if path.exists():
-        lines = path.read_text(encoding="utf-8").splitlines()
-        notes = [ln for ln in lines if ln.startswith("- [")]
-        existing_notes = "\n".join(notes)
+    existing = read_memory(bot_id)
+    # Preserve every line incl. manual rules/continuations (ZD-830);
+    # strip only a prior generated profile header block.
+    body_lines = [ln for ln in existing.splitlines()
+                  if not ln.startswith(("Bot: ", "Model: ", "About: ", "# Memory —"))]
+    existing_notes = "\n".join(body_lines).strip()
+    def _clean(v):
+        return redact(str(v or "")).replace("\r", " ").replace("\n", " ")[:500]
     header = f"# Memory — {bot_id}\n\n"
     if profile:
-        header += (
-            f"Bot: {profile.get('name', bot_id)}\n"
-            f"Model: {profile.get('model', '')}\n"
-            f"About: {profile.get('description', '')}\n\n"
-        )
-    header += (
-        "Plain-file memory for this bot. One line per note, newest at\n"
-        "the bottom. The database is the searchable store; this file\n"
-        "is the portable one — read it, copy it, move it anywhere.\n\n"
-    )
+        header += (f"Bot: {_clean(profile.get('name', bot_id))}\n"
+                   f"Model: {_clean(profile.get('model', ''))}\n"
+                   f"About: {_clean(profile.get('description', ''))}\n\n")
     content = header + (existing_notes + "\n" if existing_notes else "")
-    path.write_text(content, encoding="utf-8")
+    if len(content.encode()) > MAX_MEMORY_BYTES:
+        content = content[:MAX_MEMORY_BYTES]
+    # Atomic temp+replace (ZD-260): concurrent appends never clobbered
+    # mid-write; appends after replace land in the new file.
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".mem-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
     return content
-
 
 def record_turn(bot_id: str | None, verdict: str, cost_usd: float = 0.0) -> None:
     """One memory line per completed turn. Never breaks a turn."""

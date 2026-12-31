@@ -27,7 +27,7 @@ import datetime as dt
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..db import Alert, Approval, ReviewAudit, _utcnow
+from ..db import Alert, Approval, ReviewAudit, _as_naive_utc, _utcnow
 from .tools import TOOLS
 
 # Actions that require review. Read tools are not in this set.
@@ -87,6 +87,11 @@ def request_review(db: Session, *, run_id: str, bot_id: str | None,
     """Create a pending review request and audit it. The action must
     NOT run until decide_review() approves it."""
     target = action_target(action, args)
+    from ..db import Run
+    if db.get(Run, run_id) is None:  # FK integrity (ZD-713)
+        db.add(Run(id=run_id, bot_id=bot_id, engine="stub", model="stub",
+                   status="awaiting_approval"))
+        db.commit()
     approval = Approval(
         run_id=run_id, tool_name=action, args=args or {},
         expires_at=_utcnow() + dt.timedelta(seconds=settings.approval_timeout_s),
@@ -116,13 +121,26 @@ def decide_review(db: Session, approval_id: str, decision: str,
     approval = db.get(Approval, approval_id)
     if approval is None:
         raise ValueError(f"unknown approval {approval_id!r}")
-    if approval.status == "pending" and approval.expires_at <= _utcnow():
-        approval.status = "expired"
+    now = _utcnow()
+    if approval.status == "pending" and _as_naive_utc(approval.expires_at) <= now:
+        from sqlalchemy import update as _u
+        db.execute(_u(Approval).where(Approval.id == approval_id,
+                                      Approval.status == "pending")
+                   .values(status="expired"))
         db.commit()
+        db.refresh(approval)
     if approval.status != "pending":
         raise ValueError(f"approval is already {approval.status} (fail closed)")
-    approval.status = decision
-    approval.decided_at = _utcnow()
+    # CAS (ZD-253): approve-vs-deny, exactly one wins.
+    from sqlalchemy import update as _u
+    result = db.execute(_u(Approval).where(
+        Approval.id == approval_id, Approval.status == "pending",
+        Approval.expires_at > now)
+        .values(status=decision, decided_at=now))
+    if result.rowcount != 1:
+        db.rollback()
+        db.refresh(approval)
+        raise ValueError(f"approval is already {approval.status} (fail closed)")
     db.commit()
     db.refresh(approval)
     _audit(db, approval_id=approval.id, run_id=approval.run_id, bot_id=None,
@@ -136,8 +154,14 @@ def expire_pending(db: Session) -> list[Approval]:
     each one. Returns the expired approvals."""
     now = _utcnow()
     expired = []
-    for approval in db.query(Approval).filter(Approval.status == "pending").all():
-        if approval.expires_at and approval.expires_at <= now:
+    for approval in db.query(Approval).filter(Approval.status == "pending").limit(500).all():
+        if approval.expires_at and _as_naive_utc(approval.expires_at) <= now:
+            from sqlalchemy import update as _u
+            res = db.execute(_u(Approval).where(
+                Approval.id == approval.id, Approval.status == "pending")
+                .values(status="expired"))
+            if res.rowcount != 1:
+                continue
             approval.status = "expired"
             expired.append(approval)
             _audit(db, approval_id=approval.id, run_id=approval.run_id, bot_id=None,

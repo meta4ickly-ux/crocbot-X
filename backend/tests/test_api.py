@@ -2,7 +2,7 @@ import datetime as dt
 
 from fastapi.testclient import TestClient
 
-from app.db import SessionLocal, _utcnow, init_db, seed_bots
+from app.db import Run, SessionLocal, _utcnow, init_db, seed_bots
 from app.db import Approval
 from app.main import app
 
@@ -23,9 +23,7 @@ def test_health_and_ready():
         ready = client.get("/ready")
         assert ready.status_code == 200
         assert ready.json()["status"] == "ready"
-        engines = {e["engine"]: e for e in ready.json()["engines"]}
-        assert engines["pi"]["available"] is False
-        assert engines["muse"]["available"] is True
+        assert "engines" not in ready.json()  # ZD-639 status-only unauth
 
 
 def test_bots_roster_and_time_auditor_mode():
@@ -116,6 +114,10 @@ def test_approvals_fail_closed_on_timeout_and_approve_once():
     with _client() as client:
         db = SessionLocal()
         try:
+            for rid in ("r1", "r2"):
+                if db.get(Run, rid) is None:
+                    db.add(Run(id=rid, engine="stub", model="stub"))
+            db.commit()
             expired = Approval(run_id="r1", tool_name="write_file", args={"path": "x"},
                                expires_at=_utcnow() - dt.timedelta(seconds=1))
             pending = Approval(run_id="r2", tool_name="write_file", args={"path": "y"},

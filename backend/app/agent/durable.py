@@ -87,7 +87,7 @@ def checkpoint(db: Session, run: Run, seq: int, kind: str, payload: dict,
 
 def load_journal(db: Session, run_id: str) -> list[RunStep]:
     return list(
-        db.query(RunStep).filter(RunStep.run_id == run_id).order_by(RunStep.seq).all()
+        db.query(RunStep).filter(RunStep.run_id == run_id).order_by(RunStep.seq).limit(1000).all()
     )
 
 
@@ -100,6 +100,9 @@ def finish_run(db: Session, run: Run, *, status: str, stop_reason: str) -> Run:
     return run
 
 
+RESUMABLE = ("running", "awaiting_approval", "interrupted")
+
+
 def resume_run(db: Session, run_id: str) -> tuple[Run, list[RunStep]]:
     """Reopen a run after a restart/interruption (Pi: resume()).
 
@@ -110,17 +113,27 @@ def resume_run(db: Session, run_id: str) -> tuple[Run, list[RunStep]]:
     run = db.get(Run, run_id)
     if run is None:
         raise ValueError(f"unknown run {run_id!r}")
-    run.restart_count += 1
-    if run.restart_count > RESTART_LIMIT:
+    if run.status not in RESUMABLE:  # ZD-697 terminal never resurrects
+        raise RuntimeError(f"run {run_id} is {run.status} (terminal, not resumable)")
+    if (run.restart_count or 0) >= RESTART_LIMIT:
         finish_run(db, run, status="failed", stop_reason="restart_limit")
         raise RuntimeError(
             f"run {run_id} hit the restart limit ({RESTART_LIMIT}); "
             "ended with stop_reason=restart_limit"
         )
-    run.status = "running"
-    run.stop_reason = None
-    run.updated_at = _utcnow()
+    # CAS lease (ZD-333): concurrent resumes, exactly one claims.
+    from sqlalchemy import update as _u
+    result = db.execute(_u(Run).where(
+        Run.id == run_id, Run.status.in_(RESUMABLE),
+        Run.restart_count == (run.restart_count or 0))
+        .values(status="running", stop_reason=None,
+                restart_count=(run.restart_count or 0) + 1,
+                updated_at=_utcnow()))
+    if result.rowcount != 1:
+        db.rollback()
+        raise RuntimeError(f"run {run_id} resume already claimed (409)")
     db.commit()
+    db.refresh(run)
     steps = [s for s in load_journal(db, run_id) if s.status == "completed" and s.replayable]
     return run, steps
 

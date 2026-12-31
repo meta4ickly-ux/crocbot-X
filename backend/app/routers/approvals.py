@@ -40,7 +40,7 @@ def list_approvals(status: str | None = None, limit: int = 50, offset: int = 0,
     guardrails.expire_pending(db)
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
-    query = db.query(Approval).order_by(Approval.created_at.desc())
+    query = db.query(Approval).order_by(Approval.created_at.desc(), Approval.id.desc())
     if status:
         query = query.filter(Approval.status == status)
     return [_out(a) for a in query.limit(limit).offset(offset).all()]
@@ -87,7 +87,7 @@ def audit_log(limit: int = 50, offset: int = 0, db: Session = Depends(get_db)):
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
     rows = (
-        db.query(ReviewAudit).order_by(ReviewAudit.created_at.desc())
+        db.query(ReviewAudit).order_by(ReviewAudit.created_at.desc(), ReviewAudit.id.desc())
         .limit(limit).offset(offset).all()
     )
     return [
