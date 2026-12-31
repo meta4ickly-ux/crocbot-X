@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Security Auditor — hourly, read-only security checks, log-only.
 
 Claude Code-style: the auditor checks, it never fixes. Every run is

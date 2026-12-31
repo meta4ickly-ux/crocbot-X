@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Memory, both ways.
 
 1. Postgres/SQLite (the DB) is the searchable store — conversations,

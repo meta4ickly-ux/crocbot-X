@@ -1,17 +1,23 @@
-MIT License
-Copyright (c) 2026 Mar Quince Jem
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+NOXELS(TM) PROPRIETARY LICENSE
+Copyright (c) 2026 Jose Marquez / Nox Agency / llamaXia. All rights reserved.
+
+This software, its source code, documentation, designs, names, and
+associated materials (the "Work") are proprietary and confidential.
+The Work is engulfed in Noxels(TM): ownership is sealed, not shared.
+
+No permission is granted to use, copy, modify, merge, publish,
+distribute, sublicense, sell, or create derivative works of the Work,
+in whole or in part, except under a separate written agreement signed
+by Jose Marquez. Viewing this repository does not grant any license.
+
+NOXELS(TM), llamaXia, and Nox Agency names and marks may not be used
+without prior written permission. Trademark rights are claimed, not
+yet registered; no patent rights are granted or implied.
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. IN NO
+EVENT SHALL THE OWNER BE LIABLE FOR ANY CLAIM OR DAMAGES ARISING
+FROM THE WORK OR ITS USE.
+
+Versions of this Work previously released under an open-source license
+remain under that license for copies lawfully obtained under it. This
+proprietary license governs this and all later versions.

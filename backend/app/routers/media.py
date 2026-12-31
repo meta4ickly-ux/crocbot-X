@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Images + voice routers — stubs to the documented contract.
 
 Images: POST /api/v1/images. The research report could NOT verify the

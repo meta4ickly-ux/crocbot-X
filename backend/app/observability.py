@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Observability: one central structured JSON log stream (journald),
 per-bot / per-run fields, container stats, crash-loop + disk alerts.
 

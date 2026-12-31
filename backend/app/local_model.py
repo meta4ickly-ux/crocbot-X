@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Local-model client (Machinist).
 
 Tina Huang, "Every Way To Run Open Source AI Models" (vehYE1DfkZg):

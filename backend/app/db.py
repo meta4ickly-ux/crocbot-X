@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Database: SQLAlchemy 2.0 models, engine, sessions, bot roster seed.
 
 SQLite by default (local dev, file under CROCBOT_DATA_DIR / the

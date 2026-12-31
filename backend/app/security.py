@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Security helpers: secret redaction, SSRF protection, rate limiting.
 
 Rules (blueprint §Security, research report §5):

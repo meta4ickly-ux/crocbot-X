@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Working chat UI: served at /ui/ and wired to the real API paths."""
 from fastapi.testclient import TestClient
 

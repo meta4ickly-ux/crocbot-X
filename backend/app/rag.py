@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Private RAG v1 — local-only document search, no cloud embeddings.
 
 What this is: the repo's own public docs, chunked and searchable on

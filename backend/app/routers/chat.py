@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Chat router: POST /api/v1/chat (SSE) + conversations + runs.
 
 SSE event names match the design blueprint exactly: token,

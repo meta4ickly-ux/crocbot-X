@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Mock Ollama contract test — proves the client against an
 Ollama-shaped endpoint WITHOUT installing Ollama (Dec 19, 2026).
 

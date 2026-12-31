@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Memory both ways: DB stays the searchable store; plain files
 (data/memory/<bot-id>.md) are the portable one."""
 import pytest

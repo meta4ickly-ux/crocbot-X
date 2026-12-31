@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Approvals router: approve / deny a pending write tool call.
 
 Trust layer (see app/agent/guardrails.py):

@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Guardrails / review layer — the trust layer. REQUIRED, not optional.
 
 Every destructive or outward-facing action goes through review BEFORE

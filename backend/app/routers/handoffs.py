@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Bot-to-bot handoffs: one bot passes a task to another, logged.
 
 A handoff is a record, not an execution. The receiving bot still runs

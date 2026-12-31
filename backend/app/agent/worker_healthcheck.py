@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Worker healthcheck (L-12): exit 0 only while a worker process runs.
 
 Used as the docker-compose healthcheck for the worker services:

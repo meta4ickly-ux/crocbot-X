@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Security Auditor: hourly, read-only checks, log-only, never fixes."""
 import asyncio
 import json

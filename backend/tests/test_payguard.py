@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 import pytest
 
 from app.agent.payguard import AMOUNT_MOVED_USD, PAY_ENABLED, PayBlockedError, attempt_pay

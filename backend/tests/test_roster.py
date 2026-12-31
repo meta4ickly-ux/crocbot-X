@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Roster revival tests — 19 bots, charters applied Dec 11, 2026.
 
 Pins the roster-apply plan: stable ids, teams in `owner`, Title Judge

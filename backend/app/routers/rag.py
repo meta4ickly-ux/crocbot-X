@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Private RAG router: ingest the local seed docs, search them.
 
 Local only — no embeddings, no external calls, $0. Ingest re-indexes

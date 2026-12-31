@@ -67,7 +67,7 @@ python3 -m crocbot_x --dry-run
   UI is `web/index.html`, served at `/ui/`.
 
 ## License
-MIT — see LICENSE.
+Proprietary — NOXELS(TM) sealed, all rights reserved. See LICENSE and OWNERSHIP.md.
 
 ## Status, ENDS, and house rules
 

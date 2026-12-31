@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """In-app auth (C-2): token-based, fail closed in prod.
 
 One shared API token from the environment (``CROCBOT_API_TOKEN``),

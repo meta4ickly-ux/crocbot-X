@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Tests for the Machinist local-model client. Offline only — no network,
 no phone call, no model download. The one live=True test below points at
 127.0.0.1 port 9 (localhost only, nothing listening) and expects a clean

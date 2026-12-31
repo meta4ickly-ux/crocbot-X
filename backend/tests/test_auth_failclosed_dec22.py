@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """S0 slice B regression: ZD-012/234/449/510 crocbot fail-closed auth.
 
 PoC HOLD = no-token/non-prod, misparsed dotenv, and planted

@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Pytest setup: temp SQLite DB + temp data dir, set BEFORE app import."""
 import os
 import sys

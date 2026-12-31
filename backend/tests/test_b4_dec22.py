@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """B4 regression: PoC HOLD/reject + legit PASS (local only)."""
 import datetime as dt
 import os

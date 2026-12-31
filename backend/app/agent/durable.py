@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Durable runs — the Pi Durable pattern, ported to Python/SQLite.
 
 What Pi Durable does (sources: Pi Durable 1.5 changelog,

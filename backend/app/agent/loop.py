@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Agent loop: watch -> judge -> log -> rest.
 
 One turn of the loop, with a durable journal (see durable.py) and the

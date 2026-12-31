@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Pay guard — hard-coded OFF. This is not a config toggle.
 
 Crocbot X moves $0. Pay stays disabled until the founder gives a

@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Private RAG v1: local-only docs, keyword/BM25 retrieval, cited."""
 from fastapi.testclient import TestClient
 

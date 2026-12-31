@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Security Auditor router: run one audit now, read the last one.
 
 Both endpoints are read-only — the audit checks, it never fixes.

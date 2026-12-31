@@ -1,3 +1,4 @@
+# NOXELS(TM) SEALED — Copyright (c) 2026 Jose Marquez / Nox Agency. Proprietary, all rights reserved. See LICENSE.
 """Bot-to-bot handoffs: create, filter, complete, fail — all logged."""
 from fastapi.testclient import TestClient
 
